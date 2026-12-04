@@ -4,6 +4,16 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build (for example v1.0.2)
+        required: true
+        type: string
+
+# A manual recovery checks out the same tag as a tag push, using the Intel Mac runner pool.
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -11,11 +21,16 @@ permissions:
 jobs:
   macos-tools:
     name: Verify first-run media tools on macOS
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-15-intel' || 'macos-latest' }}
     permissions:
       contents: read
     steps:
+      - name: Validate release tag
+        shell: bash
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]'
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
@@ -31,6 +46,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -44,7 +61,7 @@ jobs:
       - name: Build Static Binaries
         run: |
           mkdir -p dist
-          VERSION="${GITHUB_REF_NAME}"
+          VERSION="${RELEASE_TAG}"
           LDFLAGS="-s -w -X main.version=${VERSION}"
 
           # Windows amd64
@@ -69,6 +86,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             dist/breebly-companion-windows-amd64.exe
             dist/test-suite-windows.exe
