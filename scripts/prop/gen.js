@@ -82,7 +82,7 @@ function loadBackground({ store = {}, deferStorage = false, cookies = {}, cookie
       },
     },
     action: { setBadgeText: (o) => sandboxLog.badge.push(o.text), setBadgeBackgroundColor() {} },
-    webRequest: { onBeforeSendHeaders: mkEvt() },
+    webRequest: { onBeforeSendHeaders: mkEvt(), onHeadersReceived: mkEvt(), onErrorOccurred: mkEvt() },
     tabs: { onRemoved: mkEvt(), onUpdated: mkEvt() },
     cookies: {
       async getAll(q) {

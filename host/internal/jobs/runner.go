@@ -43,13 +43,13 @@ func findJSRuntime() string {
 
 // CloudflareStreamIE rebuilds manifest URLs from the video ID, losing the player host and query.
 // Only select the generic manifest reader for direct HLS/DASH URLs, never for player pages.
-func cloudflareManifestName(rawURL string) string {
+func cloudflareManifestName(rawURL, sourceType string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return ""
 	}
 	path := strings.ToLower(u.Path)
-	if !strings.HasSuffix(path, ".m3u8") && !strings.HasSuffix(path, ".mpd") {
+	if sourceType != "HLS" && sourceType != "DASH" && !strings.HasSuffix(path, ".m3u8") && !strings.HasSuffix(path, ".mpd") {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -119,7 +119,7 @@ func BuildArgs(spec *protocol.CanonicalJobSpec, ffmpegBinDir, cookieFilePath str
 	}
 
 	fileStem := "%(title)s"
-	if name := cloudflareManifestName(spec.URL); name != "" {
+	if name := cloudflareManifestName(spec.URL, spec.SourceType); name != "" {
 		args = append(args, "--use-extractors", "generic")
 		fileStem = name
 	}

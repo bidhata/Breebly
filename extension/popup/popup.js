@@ -335,7 +335,8 @@ async function scanDOMMedia(tabId) {
       func: () => {
         const streams = [];
         let playing = false;
-        for (const player of document.querySelectorAll('video, audio')) {
+        const players = document.querySelectorAll('video, audio');
+        for (const player of players) {
           const active = !player.paused && !player.ended;
           playing ||= active;
           for (const url of [player.currentSrc, player.src, ...Array.from(player.querySelectorAll('source'), (s) => s.src)]) {
@@ -343,7 +344,7 @@ async function scanDOMMedia(tabId) {
           }
         }
         // A MediaSource player often exposes only a blob URL. Its frame can still see the playlists it loaded.
-        if (playing) {
+        if (players.length) {
           for (const entry of performance.getEntriesByType('resource')) {
             const url = new URL(entry.name, location.href);
             if (!/^https?:$/.test(url.protocol)) continue;
@@ -380,7 +381,10 @@ function automaticSource(streams, playingFrames) {
     if (masters.every((s) => {
       const u = new URL(s.url);
       return u.origin === first.origin && u.pathname.replace(/\.(mpd|m3u8)$/i, '') === first.pathname.replace(/\.(mpd|m3u8)$/i, '');
-    })) return masters.find((s) => /\.m3u8$/i.test(new URL(s.url).pathname)) || masters[0];
+    })) {
+      const newest = [...masters].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      return newest.find((s) => /\.m3u8$/i.test(new URL(s.url).pathname)) || newest[0];
+    }
   }
   if (manifests.length === 1) return manifests[0];
   if (candidates.length === 1 && /^(video|audio|mp4|webm)$/i.test(candidates[0].type)) return candidates[0];
@@ -511,6 +515,29 @@ function updateStreamsDropdown(streams) {
 }
 
 // 5. Job Creation
+async function findTabSource() {
+  const [tab, frameMedia, state] = await Promise.all([
+    api.tabs.get(currentTabId), scanDOMMedia(currentTabId), api.runtime.sendMessage({ type: 'GET_STATE', tabId: currentTabId })
+  ]);
+  if (tab.url !== activeTabInfo.url) throw new Error('The page changed. Reopen Breebly on the video you want to save.');
+  const byUrl = new Map();
+  for (const s of [...frameMedia.streams, ...(state?.detectedStreams || [])]) {
+    const previous = byUrl.get(s.url);
+    byUrl.set(s.url, { ...previous, ...s, playing: !!(s.playing || previous?.playing) });
+  }
+  const candidates = [...byUrl.values()];
+  updateStreamsDropdown(candidates);
+  const usable = candidates.filter((s) => s.type !== 'STREAM');
+  return { source: automaticSource(candidates, frameMedia.playingFrames), count: usable.length, playing: frameMedia.playingFrames.length > 0 };
+}
+
+function askForSource() {
+  switchTab('downloadTab');
+  sourceGroup.open = true;
+  sourceSelect.focus();
+  showToast('Several media sources were detected. Choose the video you want to save.');
+}
+
 async function handleStartDownload() {
   if (startDownloadBtn.disabled) return;
   const choice = sourceSelect.value;
@@ -519,23 +546,12 @@ async function handleStartDownload() {
   if (choice === 'auto' && !isPlaylist && currentTabId !== null) {
     startDownloadBtn.disabled = true;
     try {
-      const [tab, frameMedia, state] = await Promise.all([
-        api.tabs.get(currentTabId), scanDOMMedia(currentTabId), api.runtime.sendMessage({ type: 'GET_STATE', tabId: currentTabId })
-      ]);
-      if (tab.url !== activeTabInfo.url) {
-        showToast('The page changed. Reopen Breebly on the video you want to save.');
-        return;
-      }
-      const byUrl = new Map();
-      for (const s of [...frameMedia.streams, ...(state?.detectedStreams || [])]) {
-        const previous = byUrl.get(s.url);
-        byUrl.set(s.url, { ...previous, ...s, playing: !!(s.playing || previous?.playing) });
-      }
-      const candidates = [...byUrl.values()];
-      updateStreamsDropdown(candidates);
-      source = automaticSource(candidates, frameMedia.playingFrames);
-    } catch (_) {
-      // A supported page URL still works when the browser cannot inspect a player.
+      const found = await findTabSource();
+      source = found.source;
+      if (!source && found.count > 1) { askForSource(); return; }
+    } catch (err) {
+      showToast(err.message || 'Could not read this tab. Reopen Breebly and try again.');
+      return;
     } finally {
       startDownloadBtn.disabled = false;
     }
@@ -557,6 +573,8 @@ async function handleStartDownload() {
 
   const job = {
     url: targetUrl,
+    page_url: activeTabInfo.url,
+    source_type: source?.type,
     title: activeTabInfo.title || 'Video Download',
     format,
     quality,
@@ -752,12 +770,34 @@ function renderHistory(hist = []) {
     const needsSignIn = !job.needs_cookie_file && job.error_code === 'AUTH_REQUIRED' && !job.pass_cookies;
     retryBtn.className = needsSignIn ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
     retryBtn.textContent = job.needs_cookie_file ? 'Retry with cookie file…' : (needsSignIn ? 'Retry with my sign-in' : 'Retry');
-    const retry = (cookieText) => {
+    const retry = async (cookieText) => {
+      let source;
+      if (job.error_code === 'MEDIA_SOURCE_NEEDED' && !job.playlist) {
+        if ((job.page_url || job.url) !== activeTabInfo.url || currentTabId === null) {
+          showToast('Open Breebly on the original video page to find its player.');
+          return;
+        }
+        retryBtn.disabled = true;
+        try {
+          const found = await findTabSource();
+          if (!found.source) {
+            if (found.count > 1) askForSource();
+            else showToast(found.playing ? 'Player found, but no downloadable source was visible.' : 'No active player or downloadable source was visible in this tab.');
+            return;
+          }
+          source = found.source;
+        } catch (err) {
+          showToast(err.message || 'Could not read the original video tab.');
+          return;
+        } finally { retryBtn.disabled = false; }
+      }
       api.runtime.sendMessage({
         type: 'ENQUEUE_JOB',
         job: {
           ...(cookieText ? { cookies: cookieText } : {}),
-          url: job.url,
+          url: source?.url || job.url,
+          page_url: job.page_url || job.url,
+          source_type: source ? source.type : job.source_type,
           title: job.title,
           format: job.format,
           quality: job.quality,
@@ -765,8 +805,8 @@ function renderHistory(hist = []) {
           pass_cookies: needsSignIn ? true : !!job.pass_cookies,
           // Everything else that defined the original job, so a retry is the same job and not a different one.
           pass_headers: job.pass_headers === true,
-          referer: job.referer || null,
-          origin: job.origin || null,
+          referer: (source ? source.referer : job.referer) || null,
+          origin: (source ? source.origin : job.origin) || null,
           playlist: !!job.playlist,
           playlist_items: job.playlist_items || null,
           playlist_subfolder: job.playlist_subfolder !== false,
@@ -859,6 +899,7 @@ function updateSaveNote() {
 function errorToast(code, message) {
   if (code === 'AUTH_REQUIRED') return 'This video needs your sign-in. Open History to retry.';
   if (code === 'DRM_OR_PROTECTED_MEDIA') return 'This video is DRM-protected, so Breebly cannot save it.';
+  if (code === 'MEDIA_SOURCE_NEEDED') return 'No downloadable video was found. Open History to retry.';
   if (code === 'CANCELLED') return 'Download cancelled.';
   const detail = truncateAtWord(message, 60);
   return detail ? `Could not finish: ${detail}` : 'Could not finish this download.';

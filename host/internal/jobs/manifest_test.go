@@ -32,9 +32,13 @@ func TestCloudflareManifestArgs(t *testing.T) {
 			t.Errorf("wrong extractor for %s: %q", tc.url, args)
 		}
 	}
+	const opaque = "https://customer-demo.cloudflarestream.com/one/playlist?demo=1"
+	if cloudflareManifestName(opaque, "HLS") == "" || cloudflareManifestName(opaque, "") != "" {
+		t.Fatal("opaque Cloudflare URLs should use the manifest reader only with a detected manifest type")
+	}
 	const base = "https://customer-demo.cloudflarestream.com/one/manifest/video.m3u8"
-	name := cloudflareManifestName(base)
-	if name == cloudflareManifestName(strings.Replace(base, "/one/", "/two/", 1)) || name != cloudflareManifestName(base+"?token=renewed") {
+	name := cloudflareManifestName(base, "")
+	if name == cloudflareManifestName(strings.Replace(base, "/one/", "/two/", 1), "") || name != cloudflareManifestName(base+"?token=renewed", "") {
 		t.Error("generic manifest names should distinguish videos but ignore query parameters")
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 const (
 	CurrentProtocolVersion = 1
-	HostVersion            = "1.0.1"
+	HostVersion            = "1.0.2"
 )
 
 // Standard Error Codes (per Section 13 of Spec)
@@ -132,6 +132,7 @@ type JobMediaContext struct {
 type CanonicalJobSpec struct {
 	JobID        string
 	URL          string
+	SourceType   string
 	Title        string
 	Format       string // "mp4" or "mp3"
 	Quality      string // "best", "1080p", "720p", "320", "192", "128"
@@ -155,6 +156,7 @@ type StartRequest struct {
 	// Flat fields (Spec 1.0 compatibility)
 	JobID             string  `json:"job_id,omitempty"`
 	URL               string  `json:"url,omitempty"`
+	SourceType        string  `json:"source_type,omitempty"`
 	Title             string  `json:"title,omitempty"`
 	Format            string  `json:"format,omitempty"`
 	Quality           string  `json:"quality,omitempty"`
@@ -193,6 +195,7 @@ func (r *StartRequest) Normalize() (*CanonicalJobSpec, error) {
 		j := r.Job
 		spec.JobID = strings.TrimSpace(j.JobID)
 		spec.URL = strings.TrimSpace(j.Source.URL)
+		spec.SourceType = j.Source.Type
 		spec.Title = strings.TrimSpace(j.Source.Title)
 		if j.Format.ContainerPreference != "" {
 			spec.Format = strings.ToLower(j.Format.ContainerPreference)
@@ -227,6 +230,7 @@ func (r *StartRequest) Normalize() (*CanonicalJobSpec, error) {
 		// Use flat fields
 		spec.JobID = strings.TrimSpace(r.JobID)
 		spec.URL = strings.TrimSpace(r.URL)
+		spec.SourceType = r.SourceType
 		spec.Title = strings.TrimSpace(r.Title)
 		if r.Format != "" {
 			spec.Format = strings.ToLower(r.Format)

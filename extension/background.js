@@ -47,7 +47,7 @@ function configureHost(port) {
 // Persist only job inputs, never cookie text, transient browser data, or progress updates.
 function queueRecord(job) {
   const record = {};
-  for (const key of ['job_id', 'url', 'stream_url', 'title', 'format', 'quality', 'output_dir', 'playlist',
+  for (const key of ['job_id', 'url', 'page_url', 'source_type', 'stream_url', 'title', 'format', 'quality', 'output_dir', 'playlist',
     'playlist_items', 'playlist_subfolder', 'pass_cookies', 'pass_headers', 'referer', 'origin', 'custom_flags', 'needs_cookie_file']) {
     if (job[key] !== undefined) record[key] = job[key];
   }
@@ -252,6 +252,8 @@ function handleNativeMessage(msg) {
         return {
           pass_headers: saved.pass_headers === true,
           needs_cookie_file: !!saved.needs_cookie_file,
+          page_url: saved.page_url,
+          source_type: saved.source_type,
           referer: saved.referer,
           origin: saved.origin,
           playlist: saved.playlist,
@@ -371,6 +373,8 @@ function addToHistory(job) {
     job_id: job.job_id,
     title: job.title || job.url || 'Media Download',
     url: job.url || '',
+    page_url: job.page_url,
+    source_type: job.source_type,
     format: job.format || 'mp4',
     quality: job.quality || 'best',
     status: job.status || job.state || 'completed',
@@ -482,6 +486,7 @@ async function dispatchJob(jobSpec) {
     action: 'start',
     job_id: jobSpec.job_id,
     url: jobSpec.url,
+    source_type: jobSpec.source_type,
     title: jobSpec.title,
     format: jobSpec.format,
     quality: jobSpec.quality,
@@ -533,44 +538,59 @@ function classifyStreamUrl(rawUrl) {
   return null;
 }
 
+function rememberStream(details, type, headers = {}) {
+  if (details.tabId < 0 || !type) return;
+  const streams = detectedStreams[details.tabId] ||= [];
+  const index = streams.findIndex((s) => s.url === details.url && s.frameId === details.frameId);
+  const previous = index < 0 ? {} : streams.splice(index, 1)[0];
+  streams.push({ ...previous, url: details.url, type, frameId: details.frameId, timestamp: Date.now(), ...headers });
+  // HLS/DASH playlists are needed for the whole download. Segment requests must not evict them.
+  if (streams.length > 20) {
+    const expendable = streams.findIndex((s) => s.type !== 'HLS' && s.type !== 'DASH');
+    streams.splice(expendable < 0 ? 0 : expendable, 1);
+  }
+}
+
+// Keep only the page headers for in-flight player requests until the response identifies its type.
+const pendingMediaHeaders = new Map();
 if (api.webRequest && api.webRequest.onBeforeSendHeaders) {
   const onSendHeaders = (details) => {
-    if (details.tabId < 0) return;
-    const url = details.url;
-    const type = classifyStreamUrl(url);
-    if (!type) return;
-
-    let referer = '';
-    let origin = '';
-    if (details.requestHeaders) {
-      for (const h of details.requestHeaders) {
-        if (h.name.toLowerCase() === 'referer') referer = h.value;
-        if (h.name.toLowerCase() === 'origin') origin = h.value;
-      }
+    const type = classifyStreamUrl(details.url);
+    if (details.tabId < 0 || (!type && !['xmlhttprequest', 'media'].includes(details.type))) return;
+    const headers = {};
+    for (const h of details.requestHeaders || []) {
+      const name = h.name.toLowerCase();
+      if (name === 'referer' || name === 'origin') headers[name] = h.value;
     }
-
-    if (!detectedStreams[details.tabId]) {
-      detectedStreams[details.tabId] = [];
-    }
-
-    const streams = detectedStreams[details.tabId];
-    // Deduplicate
-    if (!streams.some((s) => s.url === url)) {
-      streams.push({ url, type, referer, origin, frameId: details.frameId, timestamp: Date.now() });
-
-      // Cap at 20 streams per tab
-      if (streams.length > 20) streams.shift();
+    if (type) rememberStream(details, type, { referer: '', origin: '', ...headers });
+    else if (Object.keys(headers).length) {
+      pendingMediaHeaders.set(details.requestId, headers);
+      if (pendingMediaHeaders.size > 256) pendingMediaHeaders.delete(pendingMediaHeaders.keys().next().value);
     }
   };
-
-  // Chrome only reports the Referer and Origin headers to webRequest listeners that ask for 'extraHeaders'
-  // (Referer-protected streams need them); Firefox rejects that value, so fall back to the plain request.
   try {
     api.webRequest.onBeforeSendHeaders.addListener(onSendHeaders, { urls: ['<all_urls>'] }, ['requestHeaders', 'extraHeaders']);
   } catch (_) {
     api.webRequest.onBeforeSendHeaders.addListener(onSendHeaders, { urls: ['<all_urls>'] }, ['requestHeaders']);
   }
 }
+
+// Some players fetch an opaque URL (no .m3u8/.mpd suffix). Recognise only actual manifest responses.
+if (api.webRequest?.onHeadersReceived) {
+  api.webRequest.onHeadersReceived.addListener((details) => {
+    const headers = pendingMediaHeaders.get(details.requestId);
+    pendingMediaHeaders.delete(details.requestId);
+    if (details.tabId < 0 || details.statusCode < 200 || details.statusCode >= 300) return;
+    const header = details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-type');
+    const mime = header?.value?.split(';')[0].trim().toLowerCase();
+    let type;
+    if (mime === 'application/dash+xml') type = 'DASH';
+    else if (['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl'].includes(mime)) type = 'HLS';
+    if (type) rememberStream(details, type, headers);
+  }, { urls: ['http://*/*', 'https://*/*'] }, ['responseHeaders']);
+}
+
+api.webRequest?.onErrorOccurred?.addListener((details) => pendingMediaHeaders.delete(details.requestId), { urls: ['<all_urls>'] });
 
 // Clean up tab stream cache
 if (api.tabs && api.tabs.onRemoved) {

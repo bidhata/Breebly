@@ -64,9 +64,15 @@ function startSite(clip, segments) {
       });
     }
     if (url === '/lesson') return send(200, '<title>Demo workshop</title><iframe src="/lesson/player"></iframe>');
-    if (url === '/lesson/player') return send(200, '<script>fetch("/stream/manifest/video.m3u8?demo=1").then(r => r.text()).then(() => document.title="ready")</script>');
-    if (url === '/stream/manifest/video.m3u8') return send(200, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nmedia.m3u8\n', 'application/vnd.apple.mpegurl');
-    if (url === '/stream/manifest/media.m3u8') return send(200, '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/clip.ts\n#EXT-X-ENDLIST\n', 'application/vnd.apple.mpegurl');
+    if (url === '/lesson/player') return send(200, `<script>
+      (async () => {
+        await fetch('/stream/playlist?demo=1').then(r => r.text());
+        await Promise.all(Array.from({length: 25}, (_, i) => fetch('/hls/chunk-' + i)));
+        document.title = 'ready';
+      })();</script>`);
+    if (url.startsWith('/hls/chunk-')) return send(200, 'fragment', 'application/octet-stream');
+    if (url === '/stream/playlist') return send(200, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nmedia.m3u8\n', 'application/vnd.apple.mpegurl');
+    if (url === '/stream/media.m3u8') return send(200, '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/clip.ts\n#EXT-X-ENDLIST\n', 'application/vnd.apple.mpegurl');
     if (url === '/clip.ts') return send(200, segments, 'video/mp2t');
     if (url === '/watch') return authed ? send(200, '<title>Members video</title><a id="v" href="/private/clip.mp4">Watch the members video</a>') : send(302, '', 'text/plain', { Location: '/login' });
     if (url === '/expire') { sessions.clear(); return send(200, 'server-side sessions cleared'); }
@@ -155,9 +161,22 @@ function startSite(clip, segments) {
     await popup.waitForFunction(() => document.querySelector('#queueTab').classList.contains('active'));
     const autoState = await send({ type: 'GET_STATE' });
     const auto = [...autoState.activeJobs, ...autoState.queuedJobs, ...autoState.history].find(j => j.title === 'Demo workshop');
-    check('Download automatically selects the observed iframe playlist with its query intact', auto?.url === base + '/stream/manifest/video.m3u8?demo=1');
+    check('Download automatically selects the observed iframe playlist with its query intact', auto?.url === base + '/stream/playlist?demo=1');
     const autoDone = auto && await outcome(auto.job_id);
     check('embedded lesson downloads without source selection, sign-in, or expert flags', autoDone?.status === 'completed' && !autoDone.pass_cookies && !autoDone.custom_flags && mp4s(autoOut).length === 1);
+    // Reproduce a v1.0.1 history entry for a page yt-dlp could not read. Retry must rescan that tab.
+    const retryOut = path.join(work, 'out', 'rescan');
+    const failedPage = await send({ type: 'ENQUEUE_JOB', job: { url: base + '/lesson', title: 'Original lesson page', output_dir: retryOut, pass_headers: false } });
+    const failure = await outcome(failedPage.job_id);
+    check('plain lesson URL is classified as needing a player source', failure?.error_code === 'MEDIA_SOURCE_NEEDED');
+    await popup.click('[data-tab=historyTab]');
+    const card = popup.locator('#historyJobList .job-card', { hasText: 'Original lesson page' }).first();
+    await card.getByRole('button', { name: 'Retry', exact: true }).click();
+    await popup.waitForFunction(() => document.querySelector('#queueTab').classList.contains('active'));
+    const retriedState = await send({ type: 'GET_STATE' });
+    const retriedJob = [...retriedState.activeJobs, ...retriedState.queuedJobs, ...retriedState.history].find(j => j.output_dir === retryOut && j.job_id !== failedPage.job_id);
+    const result = retriedJob && await outcome(retriedJob.job_id);
+    check('Retry recovers the current playlist without enabling cookies or headers', result?.status === 'completed' && result.url === auto.url && result.pass_headers === false && !result.pass_cookies && mp4s(retryOut).length === 1);
     await lesson.close();
 
     for (let c = 1; c <= CYCLES; c++) {

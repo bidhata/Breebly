@@ -305,6 +305,21 @@ test('ST-12 sniffer: <=20 per tab, unique URLs, ignores tab<0 and segments, clea
   sniff(h, 3, 'https://c.example/x.mp4'); h.chrome.tabs.onUpdated.listeners[0](3, { status: 'loading' }); assert.ok(!('3' in h.peek('detectedStreams')));
 });
 
+test('An extensionless playlist retains its request headers and survives a full cache of fragments', () => {
+  const h = G.loadBackground();
+  const url = 'https://cdn.example/media/playlist?fixture=1';
+  const details = { tabId: 3, frameId: 4, requestId: 'abc', type: 'xmlhttprequest', url };
+  h.web({ ...details, requestHeaders: [{ name: 'Referer', value: 'https://example.test/player' }] });
+  const response = h.chrome.webRequest.onHeadersReceived.listeners[0];
+  response({ ...details, statusCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'Application/Vnd.Apple.MpegURL; charset=utf-8' }] });
+  for (let i = 0; i < 45; i++) sniff(h, 3, `https://cdn.example/hls/chunk-${i}`);
+  const entries = h.peek('detectedStreams')[3];
+  assert.equal(entries.length, 20);
+  assert.ok(entries.some(s => s.url === url && s.type === 'HLS' && s.referer === 'https://example.test/player' && s.frameId === 4));
+  response({ ...details, url: url + 'bad', statusCode: 403, responseHeaders: [{ name: 'Content-Type', value: 'application/dash+xml' }] });
+  assert.ok(!h.peek('detectedStreams')[3].some(s => s.url.endsWith('bad')));
+});
+
 test('Automatic selects the playing frame and master playlist, without choosing between different videos', () => {
   const p = G.loadPopup();
   const stream = (path, frameId = 1) => ({ url: 'https://media.example/' + path, type: 'HLS', frameId });
