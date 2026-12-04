@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Breebly - Video &amp; Audio Downloader</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="header-title">
+        <img class="brand-mark" src="../icons/icon64.png" alt="" width="40" height="40">
+        <h1>Breebly</h1>
+      </div>
+      <div class="host-status-indicator" id="hostStatusBadge" title="Breebly desktop companion status">
+        <span class="status-dot disconnected" id="statusDot"></span>
+        <span class="status-text" id="statusText">Connecting…</span>
+      </div>
+    </header>
+
+    <!-- Bootstrap Banner (visible only when downloading yt-dlp/ffmpeg) -->
+    <div class="bootstrap-banner hidden" id="bootstrapBanner">
+      <div class="banner-content">
+        <div class="spinner"></div>
+        <div class="banner-text">
+          <strong id="bootstrapComponent">Getting Breebly ready…</strong>
+          <span id="bootstrapMessage">This only happens once.</span>
+        </div>
+      </div>
+      <div class="progress-bar-container">
+        <div class="progress-bar-fill" id="bootstrapProgressFill" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs-nav" role="tablist" aria-label="Breebly sections">
+      <button class="tab-btn active" role="tab" id="downloadTabBtn" aria-selected="true" aria-controls="downloadTab" data-tab="downloadTab">
+        <span>Save</span>
+      </button>
+      <button class="tab-btn" role="tab" id="queueTabBtn" aria-selected="false" tabindex="-1" aria-controls="queueTab" data-tab="queueTab">
+        <span>Downloads</span>
+        <span class="badge hidden" id="queueBadge" aria-label="downloads in progress">0</span>
+      </button>
+      <button class="tab-btn" role="tab" id="historyTabBtn" aria-selected="false" tabindex="-1" aria-controls="historyTab" data-tab="historyTab">
+        <span>History</span>
+      </button>
+    </nav>
+
+    <!-- First-run / disconnected screen (shown instead of the tabs) -->
+    <section class="setup-panel" id="setupPanel" aria-live="polite">
+      <img src="../icons/icon128.png" alt="" width="96" height="96">
+      <h2>Breebly needs its desktop companion</h2>
+      <p>Breebly saves files to your computer through a small companion app. Open the companion once to set it up.</p>
+      <a class="btn btn-secondary hidden" id="getCompanionLink" target="_blank" rel="noopener noreferrer">Get the companion</a>
+      <button type="button" class="btn btn-primary" id="checkAgainBtn">Check again</button>
+      <p class="setup-hint">After setup, restart your browser, then press Check again.</p>
+    </section>
+
+    <!-- TAB 1: SAVE -->
+    <div role="tabpanel" class="tab-content active" id="downloadTab" aria-labelledby="downloadTabBtn">
+      <!-- What will be saved -->
+      <section class="media-card" aria-label="Media to save">
+        <span class="media-label">Saving from this page</span>
+        <strong class="media-title" id="mediaTitle">This page</strong>
+        <span class="source-preview" id="sourceUrlPreview"></span>
+      </section>
+
+      <!-- Only shown when extra streams were detected on the page -->
+      <section class="form-group hidden" id="sourceGroup">
+        <label for="sourceSelect">Other media found on this page</label>
+        <select id="sourceSelect" class="form-control">
+          <option value="page" id="pageSourceOption">This page</option>
+        </select>
+      </section>
+
+      <!-- Video / Audio -->
+      <section class="form-group">
+        <div class="segmented" role="radiogroup" aria-label="Save as">
+          <label class="seg">
+            <input type="radio" name="formatChoice" value="mp4" checked id="formatMp4Radio">
+            <span><span class="ico ico-film" aria-hidden="true"></span>Video</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="formatChoice" value="mp3" id="formatMp3Radio">
+            <span><span class="ico ico-music" aria-hidden="true"></span>Audio only</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="form-group" id="videoQualityGroup">
+        <label for="qualitySelect">Quality</label>
+        <select id="qualitySelect" class="form-control">
+          <option value="best" selected>Best available</option>
+          <option value="1080p">Full HD (1080p)</option>
+          <option value="720p">HD (720p)</option>
+        </select>
+      </section>
+
+      <section class="form-group hidden" id="audioBitrateGroup">
+        <label for="bitrateSelect">Audio quality</label>
+        <select id="bitrateSelect" class="form-control">
+          <option value="320">Best (320 kbps)</option>
+          <option value="192" selected>Standard (192 kbps)</option>
+          <option value="128">Small file (128 kbps)</option>
+        </select>
+      </section>
+
+      <div class="action-footer">
+        <button type="button" class="btn btn-primary btn-block" id="startDownloadBtn">
+          <span class="ico ico-download" aria-hidden="true"></span><span>Download</span>
+        </button>
+        <p class="save-note"><span class="ico ico-folder" aria-hidden="true"></span><span id="saveNote">Saves to your Downloads folder</span></p>
+      </div>
+
+      <details class="more-options">
+        <summary>More options</summary>
+        <div class="more-options-body">
+          <!-- Destination -->
+          <section class="form-group">
+            <div class="dir-header-row">
+              <label for="downloadDirInput">Save to</label>
+              <span class="dir-hint" id="dirHintText">Default: Downloads</span>
+            </div>
+            <div class="input-with-button">
+              <input type="text" id="downloadDirInput" class="form-control" placeholder="Your Downloads folder">
+              <button type="button" class="btn btn-secondary" id="browseDirBtn" title="Choose a folder on your computer" aria-label="Choose a folder on your computer">
+                <span class="ico ico-folder" aria-hidden="true"></span><span class="lbl">Choose…</span>
+              </button>
+            </div>
+            <div class="folder-presets" id="folderPresets">
+              <button type="button" class="preset-chip" id="presetDownloadsBtn" data-dir="downloads"><span class="ico ico-download" aria-hidden="true"></span>Downloads</button>
+              <button type="button" class="preset-chip" id="presetVideosBtn" data-dir="videos"><span class="ico ico-film" aria-hidden="true"></span>Videos</button>
+              <button type="button" class="preset-chip" id="presetDesktopBtn" data-dir="desktop"><span class="ico ico-monitor" aria-hidden="true"></span>Desktop</button>
+            </div>
+          </section>
+
+          <!-- Playlist -->
+          <section class="form-group playlist-section">
+            <label class="checkbox-label">
+              <input type="checkbox" id="playlistCheckbox">
+              <span class="checkbox-custom"></span> Save the whole playlist
+            </label>
+            <div class="playlist-suboptions hidden" id="playlistSuboptions">
+              <div class="input-with-label">
+                <label for="playlistItemsInput">Which items?</label>
+                <input type="text" id="playlistItemsInput" class="form-control" placeholder="e.g. 1-5, 8 (leave empty for all)">
+              </div>
+              <label class="checkbox-label subfolder-label">
+                <input type="checkbox" id="subfolderCheckbox" checked>
+                <span class="checkbox-custom"></span> Put playlist in its own folder
+              </label>
+            </div>
+          </section>
+
+          <!-- Sign-in access: OFF by default, explained, per download -->
+          <section class="form-group options-checkboxes">
+            <label class="checkbox-label">
+              <input type="checkbox" id="passCookiesCheckbox">
+              <span class="checkbox-custom"></span> Use my browser sign-in for this site
+            </label>
+            <p class="auth-consent-note" id="cookieConsentNote">
+              Only needed for private or members-only videos. Breebly shares this site's cookies with the companion app for this download, then deletes them. Off unless you turn it on.
+            </p>
+            <details class="cookie-file-details">
+              <summary>Or choose a cookies file</summary>
+              <div class="cookie-file-content">
+                <input type="file" id="manualCookieFileInput" accept=".txt" class="file-input">
+                <span class="file-status-text" id="manualCookieFileStatus">No file chosen</span>
+                <button type="button" class="btn btn-secondary btn-sm hidden" id="clearCookieFileBtn">Clear</button>
+              </div>
+            </details>
+            <label class="checkbox-label">
+              <input type="checkbox" id="passHeadersCheckbox" checked>
+              <span class="checkbox-custom"></span> Help sites recognise this download
+            </label>
+          </section>
+
+          <details class="advanced-details">
+            <summary>Expert settings</summary>
+            <div class="advanced-content">
+              <input type="text" id="customFlagsInput" class="form-control" placeholder="--embed-thumbnail --write-subs" aria-label="Custom download flags">
+              <button type="button" class="btn btn-secondary btn-sm" id="clearFlagsBtn">Clear Flags</button>
+            </div>
+          </details>
+        </div>
+      </details>
+    </div>
+
+    <!-- TAB 2: QUEUE -->
+    <div role="tabpanel" class="tab-content" id="queueTab" aria-labelledby="queueTabBtn">
+      <div class="queue-header">
+        <div class="concurrency-control">
+          <label for="concurrencySelect">Downloads at once:</label>
+          <select id="concurrencySelect" class="form-control-sm">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+          </select>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="clearQueueBtn">Clear waiting</button>
+      </div>
+
+      <div class="job-list" id="queueJobList">
+        <!-- Rendered dynamically -->
+        <div class="empty-state" id="emptyQueueMsg"><img src="../icons/icon128.png" alt="" width="80" height="80"><strong>Nothing downloading yet</strong><span>Open a page with a video, then press Download.</span></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: HISTORY -->
+    <div role="tabpanel" class="tab-content" id="historyTab" aria-labelledby="historyTabBtn">
+      <div class="history-header">
+        <span>Your recent downloads</span>
+        <button class="btn btn-secondary btn-sm" id="clearHistoryBtn">Clear list</button>
+      </div>
+
+      <div class="job-list" id="historyJobList">
+        <!-- Rendered dynamically -->
+        <div class="empty-state" id="emptyHistoryMsg"><img src="../icons/icon128.png" alt="" width="80" height="80"><strong>No downloads yet</strong><span>Finished downloads will show up here.</span></div>
+      </div>
+    </div>
+
+    <!-- Notification Toast -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

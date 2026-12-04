@@ -1,0 +1,388 @@
+package jobs
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"breebly/host/internal/auth"
+	"breebly/host/internal/logging"
+	"breebly/host/internal/protocol"
+)
+
+// findJSRuntime searches for an available JavaScript runtime on the host system.
+func findJSRuntime() string {
+	for _, name := range []string{"deno", "node", "bun", "quickjs"} {
+		if _, err := exec.LookPath(name); err == nil {
+			return name
+		}
+	}
+	if runtime.GOOS == "windows" {
+		candidates := []string{
+			`C:\Program Files\nodejs\node.exe`,
+			`C:\Program Files (x86)\nodejs\node.exe`,
+		}
+		for _, c := range candidates {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+// BuildArgs constructs the full argument slice for yt-dlp.
+func BuildArgs(spec *protocol.CanonicalJobSpec, ffmpegBinDir, cookieFilePath string) ([]string, error) {
+	var args []string
+
+	// Basic options
+	args = append(args, "--newline", "--progress", "--no-warnings")
+
+	// Enable JavaScript runtime for extractors (e.g. YouTube n-challenge solving)
+	if jsRt := findJSRuntime(); jsRt != "" {
+		args = append(args, "--js-runtimes", jsRt)
+	}
+	args = append(args, "--remote-components", "ejs:github")
+
+	// FFmpeg location
+	if ffmpegBinDir != "" {
+		args = append(args, "--ffmpeg-location", ffmpegBinDir)
+	}
+
+	// Cookies
+	if cookieFilePath != "" {
+		args = append(args, "--cookies", cookieFilePath)
+	}
+
+	// Network Headers
+	if spec.UserAgent != "" {
+		args = append(args, "--user-agent", spec.UserAgent)
+	}
+	if spec.Referer != "" {
+		args = append(args, "--referer", spec.Referer)
+	}
+	if spec.Origin != "" {
+		args = append(args, "--add-header", "Origin:"+spec.Origin)
+	}
+
+	// Output Directory and Output Template
+	outputDir := spec.OutputDir
+	if outputDir == "" {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			outputDir = filepath.Join(home, "Downloads")
+		} else {
+			outputDir = "."
+		}
+	} else if strings.HasPrefix(outputDir, "~") {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			outputDir = filepath.Join(home, strings.TrimPrefix(outputDir, "~"))
+		}
+	}
+	absOutputDir, err := filepath.Abs(outputDir)
+	if err != nil {
+		return nil, fmt.Errorf("invalid output directory: %w", err)
+	}
+
+	// Playlist handling
+	if spec.Playlist {
+		args = append(args, "--yes-playlist")
+		if spec.PlaylistItems != "" {
+			args = append(args, "--playlist-items", spec.PlaylistItems)
+		}
+		if spec.Subfolder {
+			template := filepath.Join(absOutputDir, "%(playlist_title)s", "%(playlist_index)02d - %(title)s.%(ext)s")
+			args = append(args, "-o", template)
+		} else {
+			template := filepath.Join(absOutputDir, "%(title)s.%(ext)s")
+			args = append(args, "-o", template)
+		}
+	} else {
+		args = append(args, "--no-playlist")
+		template := filepath.Join(absOutputDir, "%(title)s.%(ext)s")
+		args = append(args, "-o", template)
+	}
+
+	// Format presets
+	if spec.Format == "mp3" {
+		args = append(args, "-x", "--audio-format", "mp3")
+		switch spec.Quality {
+		case "320":
+			args = append(args, "--audio-quality", "320k")
+		case "192":
+			args = append(args, "--audio-quality", "192k")
+		case "128":
+			args = append(args, "--audio-quality", "128k")
+		default:
+			args = append(args, "--audio-quality", "192k")
+		}
+	} else {
+		// Video MP4 preset - use flexible stream selection and mux to mp4 with ffmpeg
+		switch spec.Quality {
+		case "1080p":
+			args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080] / bv*+ba/b", "--merge-output-format", "mp4")
+		case "720p":
+			args = append(args, "-f", "bv*[height<=720]+ba/b[height<=720] / bv*+ba/b", "--merge-output-format", "mp4")
+		default: // "best"
+			args = append(args, "-f", "bv*+ba/b", "--merge-output-format", "mp4")
+		}
+	}
+
+	// Custom CLI Flags (validated against denylist)
+	if spec.CustomFlags != "" {
+		customTokens, err := ValidateCustomFlags(spec.CustomFlags)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, customTokens...)
+	}
+
+	// Positional URL separator
+	args = append(args, "--", spec.URL)
+
+	return args, nil
+}
+
+const (
+	// maxOutputLine bounds one line of yt-dlp output; longer lines used to stop the reader and stall the job.
+	maxOutputLine = 4 * 1024 * 1024
+	// cancelPipeGrace is how long output may keep draining after a cancel before the pipes are closed.
+	cancelPipeGrace = 500 * time.Millisecond
+	// processKillGrace is how long yt-dlp may take to stop after a polite request before it is killed.
+	processKillGrace = 2 * time.Second
+)
+
+// ExecuteJob runs a single download job with process supervision.
+func ExecuteJob(
+	ctx context.Context,
+	ytdlpPath string,
+	ffmpegPath string,
+	spec *protocol.CanonicalJobSpec,
+	writer *protocol.Writer,
+	logger *logging.Logger,
+) error {
+	logger.Info("runner", "Starting job %s for URL: %s", spec.JobID, spec.URL)
+
+	// Ensure output directory exists
+	targetDir := spec.OutputDir
+	if targetDir == "" {
+		home, _ := os.UserHomeDir()
+		targetDir = filepath.Join(home, "Downloads")
+	} else if strings.HasPrefix(targetDir, "~") {
+		home, _ := os.UserHomeDir()
+		targetDir = filepath.Join(home, strings.TrimPrefix(targetDir, "~"))
+	}
+	absTargetDir, err := filepath.Abs(targetDir)
+	if err != nil {
+		emitJobError(writer, spec.JobID, protocol.ErrCodeOutputDirError, fmt.Sprintf("Invalid output dir: %v", err))
+		return err
+	}
+	if err := os.MkdirAll(absTargetDir, 0755); err != nil {
+		emitJobError(writer, spec.JobID, protocol.ErrCodeOutputDirError, fmt.Sprintf("Cannot create output dir: %v", err))
+		return err
+	}
+
+	// Cookie handling with guaranteed cleanup
+	var cookieFile string
+	if spec.Cookies != "" {
+		cookieMgr := auth.NewTempCookieManager(logger)
+		fPath, cleanup, err := cookieMgr.WriteTempCookieFile(spec.JobID, spec.Cookies)
+		if err != nil {
+			// The user asked for their sign-in to be used. Running anonymously instead would quietly
+			// produce a different result (a login page, or a wrong-quality file), so stop and say why.
+			logger.Error("runner", "Failed to create temp cookie file: %v", err)
+			emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Could not prepare your sign-in for this download, so it was not started.")
+			return err
+		} else {
+			cookieFile = fPath
+			defer cleanup()
+		}
+	}
+
+	var ffmpegDir string
+	if ffmpegPath != "" {
+		ffmpegDir = filepath.Dir(ffmpegPath)
+	}
+
+	args, err := BuildArgs(spec, ffmpegDir, cookieFile)
+	if err != nil {
+		emitJobError(writer, spec.JobID, protocol.ErrCodeInvalidFlags, err.Error())
+		return err
+	}
+
+	// Execute yt-dlp strictly via exec.CommandContext — NEVER a shell!
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	superviseProcess(cmd)
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Failed to create stdout pipe")
+		return err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Failed to create stderr pipe")
+		return err
+	}
+
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			// Cancelled before yt-dlp even started: report it as a cancellation, as the manager records it.
+			emitJobError(writer, spec.JobID, protocol.ErrCodeCancelled, "Download cancelled")
+			return context.Canceled
+		}
+		emitJobError(writer, spec.JobID, protocol.ErrCodeYtdlpError, fmt.Sprintf("Failed to start yt-dlp: %v", err))
+		return err
+	}
+
+	// After a cancel, yt-dlp is killed but a child it started (ffmpeg) can keep the pipes open and leave the
+	// readers below blocked. Give them a moment to drain, then close the pipes so ExecuteJob returns.
+	stopPipeReaper := context.AfterFunc(ctx, func() {
+		time.AfterFunc(cancelPipeGrace, func() {
+			stdoutPipe.Close()
+			stderrPipe.Close()
+		})
+	})
+	defer stopPipeReaper()
+
+	var detectedFilename string
+	var lastSpeed string
+	var lastETA string
+	var lastItemIndex *int
+	var lastItemTotal *int
+
+	// Read stderr in background to avoid pipe deadlocks and log diagnostics
+	var stderrLines []string
+	var stderrDone sync.WaitGroup
+	stderrDone.Add(1)
+	go func() {
+		defer stderrDone.Done()
+		scanner := bufio.NewScanner(stderrPipe)
+		scanner.Buffer(make([]byte, 0, 64*1024), maxOutputLine)
+		for scanner.Scan() {
+			line := scanner.Text()
+			stderrLines = append(stderrLines, line)
+			logger.Warn("yt-dlp-stderr", "[%s] %s", spec.JobID, line)
+		}
+	}()
+
+	// Read stdout line by line for progress
+	scanner := bufio.NewScanner(stdoutPipe)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxOutputLine)
+	lastProgressEmit := time.Now()
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		prog := ParseProgressLine(line)
+
+		if prog.HasFilename && prog.Filename != "" {
+			detectedFilename = filepath.Base(prog.Filename)
+		}
+
+		if prog.HasPlaylistItem {
+			idx := prog.ItemIndex
+			tot := prog.ItemTotal
+			lastItemIndex = &idx
+			lastItemTotal = &tot
+		}
+
+		if prog.HasProgress {
+			if prog.Speed != "" {
+				lastSpeed = prog.Speed
+			}
+			if prog.ETA != "" {
+				lastETA = prog.ETA
+			}
+
+			// Throttle progress events to extension at max ~5 per second
+			if time.Since(lastProgressEmit) > 150*time.Millisecond || prog.Percent >= 100.0 {
+				emitJobProgress(writer, spec.JobID, prog.Status, prog.Percent, lastSpeed, lastETA, lastItemIndex, lastItemTotal)
+				lastProgressEmit = time.Now()
+			}
+		}
+	}
+
+	// Every read from the pipes must finish before Wait closes them: otherwise the tail of stderr (the
+	// text ClassifyFailure depends on) can be lost, and stderrLines is read while still being appended to.
+	stderrDone.Wait()
+	waitErr := cmd.Wait()
+
+	// Check if cancelled
+	if ctx.Err() != nil || errors.Is(waitErr, context.Canceled) {
+		logger.Info("runner", "Job %s cancelled by user", spec.JobID)
+		emitJobError(writer, spec.JobID, protocol.ErrCodeCancelled, "Download cancelled")
+		return context.Canceled
+	}
+
+	if waitErr != nil {
+		errMsg := "Download failed"
+		if len(stderrLines) > 0 {
+			errMsg = strings.Join(stderrLines, "\n")
+		}
+		code, friendly := ClassifyFailure(errMsg)
+		logger.Error("runner", "Job %s exited with error: %v (code: %s, details: %s)", spec.JobID, waitErr, code, errMsg)
+		emitJobError(writer, spec.JobID, code, friendly)
+		return &JobError{Code: code, Message: friendly}
+	}
+
+	// Download succeeded!
+	if detectedFilename == "" {
+		detectedFilename = "downloaded_video.mp4"
+		if spec.Format == "mp3" {
+			detectedFilename = "downloaded_audio.mp3"
+		}
+	}
+
+	completeEvent := protocol.NewJobComplete(spec.JobID, absTargetDir, detectedFilename, nil)
+	payload, _ := protocol.MarshalEvent(completeEvent)
+	_ = writer.WriteMessage(payload)
+
+	logger.Info("runner", "Job %s successfully completed: %s", spec.JobID, detectedFilename)
+	return nil
+}
+
+func emitJobProgress(writer *protocol.Writer, jobID, status string, percent float64, speed, eta string, itemIdx, itemTot *int) {
+	if status == "" {
+		status = "downloading"
+	}
+	event := protocol.JobUpdateEvent{
+		ProtocolVersion: protocol.CurrentProtocolVersion,
+		Event:           "job_update",
+		JobID:           jobID,
+		Status:          status,
+		State:           status,
+		Percent:         percent,
+		Speed:           speed,
+		ETA:             eta,
+		ItemIndex:       itemIdx,
+		ItemTotal:       itemTot,
+		Progress: &protocol.ProgressDetail{
+			Percent:   percent,
+			Speed:     speed,
+			ETA:       eta,
+			ItemIndex: itemIdx,
+			ItemTotal: itemTot,
+		},
+	}
+	payload, err := protocol.MarshalEvent(event)
+	if err == nil {
+		_ = writer.WriteMessage(payload)
+	}
+}
+
+func emitJobError(writer *protocol.Writer, jobID, code, msg string) {
+	event := protocol.NewJobError(jobID, code, msg, "")
+	payload, err := protocol.MarshalEvent(event)
+	if err == nil {
+		_ = writer.WriteMessage(payload)
+	}
+}

@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Tests
+        run: go test -v -race ./...
+
+      - name: Build Static Binaries
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME}"
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          # Windows amd64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-windows-amd64.exe breebly/host/cmd/breebly-companion
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/test-suite-windows.exe breebly/host/cmd/windows-test-runner
+
+          # macOS amd64 & arm64
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-macos-amd64 breebly/host/cmd/breebly-companion
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-macos-arm64 breebly/host/cmd/breebly-companion
+
+          # Linux amd64 & arm64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-linux-amd64 breebly/host/cmd/breebly-companion
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-linux-arm64 breebly/host/cmd/breebly-companion
+
+      - name: Package Extensions
+        run: |
+          sudo apt-get install -y zip
+          make package-extension
+          make checksums
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/breebly-companion-windows-amd64.exe
+            dist/test-suite-windows.exe
+            dist/breebly-companion-macos-amd64
+            dist/breebly-companion-macos-arm64
+            dist/breebly-companion-linux-amd64
+            dist/breebly-companion-linux-arm64
+            dist/extension-chrome.zip
+            dist/extension-chrome-store.zip
+            dist/extension-firefox.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

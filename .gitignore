@@ -1,0 +1,7 @@
+bin/
+dist/
+*.exe
+*.log
+.DS_Store
+__pycache__/
+.playwright-cli/
