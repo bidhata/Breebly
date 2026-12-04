@@ -132,11 +132,12 @@ var regDRMTexts = []string{
 	"ERROR: [youtube] abc: This video is DRM protected",
 	"ERROR: [site] The site is DRM-protected",
 	"ERROR: [site] This video has DRM",
-	"ERROR: [site] DRM is not supported",
 	"ERROR: [site] Widevine license required",
 }
 
 var regOtherTexts = []string{
+	"WARNING: Widevine may be present\nERROR: No playable formats found",
+	"ERROR: [site] DRM is not supported",
 	"ERROR: unable to download video data: HTTP Error 403: Forbidden",
 	"ERROR: HTTP Error 403: Forbidden",
 	"ERROR: HTTP Error 404: Not Found",

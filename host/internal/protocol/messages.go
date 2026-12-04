@@ -13,7 +13,7 @@ import (
 
 const (
 	CurrentProtocolVersion = 1
-	HostVersion            = "1.0.3"
+	HostVersion            = "1.0.4"
 )
 
 // Standard Error Codes (per Section 13 of Spec)
@@ -22,7 +22,7 @@ const (
 	ErrCodeInvalidFlags       = "INVALID_FLAGS"
 	ErrCodeMediaSourceNeeded  = "MEDIA_SOURCE_NEEDED"
 	ErrCodeAuthRequired       = "AUTH_REQUIRED"
-	ErrCodeDRMProtected       = "DRM_OR_PROTECTED_MEDIA"
+	ErrCodeDRMProtected       = "DRM_CONFIRMED"
 	ErrCodeEngineMissing      = "ENGINE_MISSING"
 	ErrCodeEngineVerifyFail   = "ENGINE_VERIFY_FAILED"
 	ErrCodeOutputDirError     = "OUTPUT_DIR_ERROR"

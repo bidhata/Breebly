@@ -226,7 +226,7 @@ function loadPopup(names, over = {}) {
   const mod = new Function(...keys, `${names.map((n) => extract(src, n)).join('\n')}\nreturn { ${names.join(', ')} };`)(...keys.map((k) => globals[k]));
   return { ...mod, sent, toasts, tabs, historyJobList };
 }
-const POPUP_FNS = ['renderHistory', 'createJobCard', 'failureSummary', 'errorToast', 'truncate', 'truncateAtWord', 'handleBackgroundMessage'];
+const POPUP_FNS = ['servicePage', 'renderHistory', 'createJobCard', 'failureSummary', 'errorToast', 'truncate', 'truncateAtWord', 'handleBackgroundMessage'];
 const buttonsOf = (card) => card.children.find((c) => c.className === 'job-card-actions').children.filter((b) => /btn/.test(b.className));
 
 test('Bug2: history Retry never turns on cookie sharing by itself; only "Retry with my sign-in" does', () => {

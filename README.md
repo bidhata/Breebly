@@ -17,7 +17,7 @@ Save a workshop as a video for your next flight, or take just the audio on a wal
 | 🔖 **You restart the browser halfway through a list.** | Waiting items keep their order. Before starting anything, Breebly checks what the companion already knows. An interrupted item offers **Retry** instead of silently starting a second copy. |
 | 🎧 **You want three talks from a long playlist.** | Choose **Audio only**, open **More options**, and enter a range such as `2-3, 7`. Save the selection in its own folder. No need to copy each URL into a terminal. |
 
-Unlike a paste-a-link converter, Breebly can see media requests made by the tab you’re watching. Unlike running yt-dlp by hand, it remembers your queue and gives you a way back to the file: **History → Show in folder**. Site and format support depend on the source. DRM-protected media is not supported.
+Unlike a paste-a-link converter, Breebly can see media requests made by the tab you’re watching. Unlike running yt-dlp by hand, it remembers your queue and gives you a way back to the file: **History → Show in folder**. Site and format support depend on the source. Breebly cannot save DRM-protected media. When the downloader explicitly reports DRM, **History → Open on streaming service** returns to the original page, if recorded. Use the service’s own app for offline viewing when it offers that option.
 
 ## See the popup
 

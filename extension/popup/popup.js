@@ -707,6 +707,17 @@ function createJobCard(job, isActive) {
   return card;
 }
 
+// Only link to the recorded browsing page. A stream URL may contain short-lived credentials.
+function servicePage(job) {
+  try {
+    if (job.source_type && job.page_url === job.url) return null;
+    const page = new URL(job.page_url);
+    if (!['http:', 'https:'].includes(page.protocol) || page.username || page.password) return null;
+    if (/\.(?:m3u8|mpd|mp4|webm|m4s|ts)$/i.test(page.pathname)) return null;
+    return page.href;
+  } catch { return null; }
+}
+
 function renderHistory(hist = []) {
   historyJobList.innerHTML = '';
   if (!hist || hist.length === 0) {
@@ -747,13 +758,33 @@ function renderHistory(hist = []) {
       historyJobList.appendChild(card);
       return;
     }
-    info.textContent = job.error_message ? failureSummary(job) : `Saved to ${job.output_dir || 'Downloads'}`;
+    const confirmed = rawStatus === 'failed' && job.error_code === 'DRM_CONFIRMED';
+    const possible = rawStatus === 'failed' && job.error_code === 'DRM_OR_PROTECTED_MEDIA';
+    info.textContent = confirmed || possible || job.error_message ? failureSummary(job) : `Saved to ${job.output_dir || 'Downloads'}`;
     card.appendChild(info);
 
     // Actions
     const actions = document.createElement('div');
     actions.className = 'job-card-actions';
 
+    if (confirmed || possible) {
+      const page = servicePage(job);
+      if (page) {
+        const link = document.createElement('a');
+        link.className = 'btn btn-secondary btn-sm';
+        link.href = page;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open on streaming service';
+        actions.appendChild(link);
+      }
+      if (confirmed) {
+        if (!page) info.textContent += ' Open the episode in the service’s app or website.';
+        card.appendChild(actions);
+        historyJobList.appendChild(card);
+        return;
+      }
+    }
     if ((String(rawStatus).toLowerCase() === 'completed') && job.output_dir) {
       const openFolderBtn = document.createElement('button');
       openFolderBtn.className = 'btn btn-secondary btn-sm';
@@ -898,7 +929,8 @@ function updateSaveNote() {
 // Short, complete sentences for toasts. The full explanation stays on the failed item in History.
 function errorToast(code, message) {
   if (code === 'AUTH_REQUIRED') return 'This video needs your sign-in. Open History to retry.';
-  if (code === 'DRM_OR_PROTECTED_MEDIA') return 'This video is DRM-protected, so Breebly cannot save it.';
+  if (code === 'DRM_CONFIRMED') return 'This video is protected. See History for offline viewing options.';
+  if (code === 'DRM_OR_PROTECTED_MEDIA') return 'This video may be protected. See History for options.';
   if (code === 'MEDIA_SOURCE_NEEDED') return 'No downloadable video was found. Open History to retry.';
   if (code === 'CANCELLED') return 'Download cancelled.';
   const detail = truncateAtWord(message, 60);
@@ -912,6 +944,7 @@ function failureSummary(job) {
       ? 'Your sign-in did not work. Sign in again on the site, then retry.'
       : 'Needs your sign-in to save this.';
   }
-  if (job.error_code === 'DRM_OR_PROTECTED_MEDIA') return 'Protected by DRM, so Breebly cannot save it.';
+  if (job.error_code === 'DRM_CONFIRMED') return 'This video is protected. If the streaming service offers offline viewing, use Download in its app.';
+  if (job.error_code === 'DRM_OR_PROTECTED_MEDIA') return 'This video may be protected. You can retry or check the service’s app for offline viewing.';
   return job.error_message ? `Could not finish: ${job.error_message}` : 'Could not finish this download.';
 }

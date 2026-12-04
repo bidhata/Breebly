@@ -425,3 +425,24 @@ test('ST-17 every id popup.js requests at load exists in popup.html (whole popup
   const missing = [...p.requested].filter((id) => !new RegExp(`id="${id}"`).test(html));
   assert.deepEqual(missing, []);
 });
+
+test('Confirmed protection links to the browsing page; uncertain records remain retryable', () => {
+  const p = G.loadPopup();
+  const job = { status: 'failed', page_url: 'https://service.example/watch?episode=1', url: 'https://cdn.example/playlist.m3u8?private=1' };
+  const render = (props) => {
+    p.call(`renderHistory([${JSON.stringify({ ...job, ...props })}])`);
+    return p.walk(p.els.historyJobList);
+  };
+  const nodes = render({ error_code: 'DRM_CONFIRMED' });
+  const link = nodes.find(n => n.textContent === 'Open on streaming service');
+  assert.equal(link.href, job.page_url);
+  assert.equal(link.rel, 'noopener noreferrer');
+  assert.equal(link.target, '_blank');
+  assert.ok(!nodes.some(n => /Retry/.test(n.textContent)));
+  for (const page_url of [undefined, 'javascript:alert(1)', 'https://user:pass@example.com/', job.url]) {
+    assert.ok(!render({ error_code: 'DRM_CONFIRMED', page_url }).some(n => n.href));
+  }
+  assert.ok(render({ error_code: 'DRM_OR_PROTECTED_MEDIA' }).some(n => n.textContent === 'Retry'));
+  assert.ok(render({ error_code: 'YTDLP_ERROR', error_message: 'Widevine metadata unavailable' }).some(n => n.textContent === 'Retry'));
+  assert.equal(p.sent.length, 0);
+});

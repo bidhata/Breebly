@@ -25,7 +25,31 @@ func ErrorCode(err error) string {
 	return protocol.ErrCodeYtdlpError
 }
 
-var drmMarkers = []string{"drm protected", "drm-protected", "has drm", "drm is not supported", "widevine"}
+// Require an affirmative diagnosis, not a codec name, URL, or warning about other formats.
+var drmMarkers = []string{"is drm protected", "is drm-protected", "is protected by drm", "this video has drm", "widevine license required"}
+
+func reportsDRM(stderr string) bool {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if strings.Contains(line, "warning:") || strings.Contains(line, "[debug]") {
+			continue
+		}
+		// Match diagnostics, not words in a media URL.
+		for _, field := range strings.Fields(line) {
+			if strings.Contains(field, "://") {
+				line = strings.ReplaceAll(line, field, " ")
+			}
+		}
+		if strings.Contains(line, "if ") || strings.Contains(line, "possibly ") || strings.Contains(line, "might ") || strings.Contains(line, "may ") || strings.Contains(line, "whether ") {
+			continue
+		}
+		for _, marker := range drmMarkers {
+			if strings.Contains(line, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // yt-dlp's wording when it needs ffmpeg/ffprobe (to merge video and audio, or convert to MP3) and cannot find it.
 var ffmpegMarkers = []string{"ffmpeg is not installed", "ffmpeg not found", "ffprobe and ffmpeg not found", "ffprobe not found"}
@@ -41,11 +65,8 @@ var authMarkers = []string{
 // the person using Breebly. Unrecognised failures keep yt-dlp's own text.
 func ClassifyFailure(stderr string) (code, message string) {
 	low := strings.ToLower(stderr)
-	for _, m := range drmMarkers {
-		if strings.Contains(low, m) {
-			return protocol.ErrCodeDRMProtected,
-				"This video is protected by DRM, so Breebly cannot save it. Use the site's own offline feature instead."
-		}
+	if reportsDRM(low) {
+		return protocol.ErrCodeDRMProtected, "This video is protected. If the streaming service offers offline viewing, use Download in its app."
 	}
 	for _, m := range ffmpegMarkers {
 		if strings.Contains(low, m) {

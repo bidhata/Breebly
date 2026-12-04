@@ -162,10 +162,7 @@ func FuzzPropClassifyFailure(f *testing.F) {
 	f.Fuzz(func(t *testing.T, s string) {
 		code, msg := ClassifyFailure(s) // total
 		low := strings.ToLower(s)
-		hasDRM, hasAuth := false, false
-		for _, m := range drmMarkers {
-			hasDRM = hasDRM || strings.Contains(low, m)
-		}
+		hasDRM, hasAuth := reportsDRM(low), false
 		for _, m := range authMarkers {
 			hasAuth = hasAuth || strings.Contains(low, m)
 		}
