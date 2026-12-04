@@ -305,6 +305,21 @@ test('ST-12 sniffer: <=20 per tab, unique URLs, ignores tab<0 and segments, clea
   sniff(h, 3, 'https://c.example/x.mp4'); h.chrome.tabs.onUpdated.listeners[0](3, { status: 'loading' }); assert.ok(!('3' in h.peek('detectedStreams')));
 });
 
+test('Automatic selects the playing frame and master playlist, without choosing between different videos', () => {
+  const p = G.loadPopup();
+  const stream = (path, frameId = 1) => ({ url: 'https://media.example/' + path, type: 'HLS', frameId });
+  const choose = (streams, playingFrames = []) => p.call(`automaticSource(${JSON.stringify(streams)}, ${JSON.stringify(playingFrames)})`)?.url;
+  const master = stream('lesson/manifest/video.m3u8?token=a%2Bb');
+  const dash = { ...stream('lesson/manifest/video.mpd'), type: 'DASH' };
+  const ad = stream('ad/master.m3u8', 2);
+  assert.equal(choose([ad, dash, master, stream('lesson/360.m3u8')], [1]), master.url);
+  assert.equal(choose([ad, master]), undefined);
+  assert.equal(choose([ad, master], [2]), ad.url);
+  assert.equal(choose([]), undefined);
+  const direct = { url: 'https://cdn.example/video.mp4', type: 'VIDEO', playing: true, frameId: 1 };
+  assert.equal(choose([direct, ad], [1]), direct.url);
+});
+
 test('ST-13 sniffer precision: judged by URL path, so lookalike hosts and query strings neither hide nor create streams', () => {
   const h = G.loadBackground();
   const want = { 'https://cdn.tsite.com/v.mp4': 'MP4', 'https://e.com/a/master.m3u8?token=1': 'HLS', 'https://e.com/manifest.mpd': 'DASH', 'https://e.com/clip.webm': 'WEBM', 'https://e.com/live/hls/index': 'STREAM' };

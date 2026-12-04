@@ -113,7 +113,7 @@ function getNativePort() {
       action: 'hello',
       extension: {
         name: 'Breebly',
-        version: '1.0.0',
+        version: api.runtime.getManifest().version,
         browser: typeof browser !== 'undefined' ? 'firefox' : 'chrome'
       }
     });
@@ -556,7 +556,7 @@ if (api.webRequest && api.webRequest.onBeforeSendHeaders) {
     const streams = detectedStreams[details.tabId];
     // Deduplicate
     if (!streams.some((s) => s.url === url)) {
-      streams.push({ url, type, referer, origin, timestamp: Date.now() });
+      streams.push({ url, type, referer, origin, frameId: details.frameId, timestamp: Date.now() });
 
       // Cap at 20 streams per tab
       if (streams.length > 20) streams.shift();

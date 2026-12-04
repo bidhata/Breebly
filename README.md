@@ -12,7 +12,7 @@ Save a workshop as a video for your next flight, or take just the audio on a wal
 
 | When this happens… | What Breebly does |
 | --- | --- |
-| 🔍 **The player has no download link.** | Try the page itself, or play the video and pick an HLS, DASH, MP4, or WebM source detected in that tab. The companion can merge separate audio and video tracks locally. |
+| 🔍 **The player has no download link.** | Play the video and press Download. Breebly looks for the playing media or its playlist in that tab, including embedded players. The companion can merge separate audio and video tracks locally. |
 | 🔐 **Your members-only workshop asks you to sign in.** | Try the download normally first. If the site requires a login, **Retry with my sign-in** lets you opt in for that download. An ordinary retry never turns cookie sharing on by itself. |
 | 🔖 **You restart the browser halfway through a list.** | Waiting items keep their order. Before starting anything, Breebly checks what the companion already knows. An interrupted item offers **Retry** instead of silently starting a second copy. |
 | 🎧 **You want three talks from a long playlist.** | Choose **Audio only**, open **More options**, and enter a range such as `2-3, 7`. Save the selection in its own folder. No need to copy each URL into a terminal. |
@@ -29,43 +29,24 @@ Unlike a paste-a-link converter, Breebly can see media requests made by the tab 
 
 ## Set it up
 
-Breebly has **two parts**: the browser extension finds media; the desktop companion downloads it. Both are in this repository. The instructions below work from source; check [Releases](https://github.com/bidhata/Breebly/releases) for packaged builds when available.
+**Download one [Breebly setup kit](https://github.com/bidhata/Breebly/releases/latest).** Each kit includes the desktop companion, Chrome and Firefox extension folders, and a short setup guide. No Go or developer tools to install.
 
-### 1. Build and open the companion once
-
-Install [Go 1.25.3 or newer](https://go.dev/dl/), clone the repository, and open a terminal in it:
-
-```sh
-git clone https://github.com/bidhata/Breebly.git
-cd Breebly
-```
-
-**macOS / Linux**
-
-```sh
-go build -o breebly-companion ./host/cmd/breebly-companion
-./breebly-companion
-```
-
-**Windows (PowerShell)**
-
-```powershell
-go build -o breebly-companion.exe ./host/cmd/breebly-companion
-.\breebly-companion.exe
-```
-
-Opening the companion in a terminal installs a copy in your user folder and registers it with supported browsers. **On macOS**, install FFmpeg with `brew install ffmpeg`. On supported Windows and Linux architectures, Breebly can fetch missing tools on first use and checks the downloads against published SHA-256 checksums. Linux needs `tar` with `xz` support for the FFmpeg archive. Existing tools on your `PATH` can also be used.
-
-### 2. Load the extension
-
-| Browser | From the cloned repository |
+| Your computer | Setup kit |
 | --- | --- |
-| **Chrome** | Copy the `extension/` directory to a folder of your choice. In that copy, duplicate `manifest_chrome.json` as `manifest.json`. Open `chrome://extensions`, enable **Developer mode**, select **Load unpacked**, and choose the copied folder. The included manifest key fixes the extension ID. |
-| **Firefox** | Make a separate copy of `extension/` and duplicate `manifest_firefox.json` as `manifest.json` in it. Open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on…**, then choose that `manifest.json`. Firefox removes temporary add-ons when it exits; reload it for your next development session. |
+| Windows (64-bit Intel/AMD) | [Windows](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-windows-amd64.zip) |
+| Mac | [Apple silicon](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-arm64.zip) · [Intel](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-amd64.zip) |
+| Linux | [Intel/AMD 64-bit](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-amd64.zip) · [ARM64](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-arm64.zip) |
 
-### 3. Save your first file
+1. **Extract the whole ZIP** to a folder you can keep. Close your browsers and open **Set up Breebly** inside it. On Linux, use **Run in Terminal** for the `.sh` launcher. Setup registers the companion for your user account. On first use it downloads missing yt-dlp and FFmpeg tools and verifies their SHA-256 checksums. Internet access is required; Linux FFmpeg extraction uses `tar` and `xz`.
+2. **Enable the extension once in Chrome:** open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the kit’s **Chrome** folder. To update an existing unpacked copy, replace its files with the new Chrome folder’s contents and click **Reload**. **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select `Firefox/manifest.json`. This is a temporary install; Firefox requires reloading it after a browser restart.
+3. **Play the video, open Breebly, click Download.** Leave **Video source** on **Automatic**. Breebly checks the player and the media requested in that tab. If it can’t identify a single video, it tries the page; **Change video source** lets you choose when there are several. To save a whole playlist, use **More options**.
 
-Restart the browser after companion setup. Open a video you own or have permission to save, click Breebly, and look for **Connected**. Choose **Video** or **Audio only**, then **Download**. If the embedded player is the source you want, start playback and reopen the popup to see **Other media found on this page**.
+<details>
+<summary>Build from source instead</summary>
+
+From the repository root with [Go 1.25.3+](https://go.dev/dl/), run `go build -o breebly-companion ./host/cmd/breebly-companion` (use `breebly-companion.exe` on Windows), then open that binary. On a Unix-like build machine `make package-setup` builds the binaries, packages both browser extensions, and assembles the setup kits (requires `make`, `zip`, and `unzip`).
+
+</details>
 
 <details>
 <summary><strong>Companion not connected?</strong></summary>

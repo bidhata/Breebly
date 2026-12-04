@@ -75,7 +75,7 @@ func dirEntries(t *testing.T, dir string) []string {
 	return names
 }
 
-// The platform table is total: every supported OS/arch has an https source, macOS and unknown systems say what to do instead.
+// The platform table is total: every supported OS/arch has an https source, unsupported systems say what to do instead.
 func TestGetFFmpegSourceTable(t *testing.T) {
 	for _, c := range []struct{ goos, goarch, kind, host string }{
 		{"windows", "amd64", "zip", "gyan.dev"}, {"windows", "arm64", "zip", "github.com/BtbN"},
@@ -86,16 +86,20 @@ func TestGetFFmpegSourceTable(t *testing.T) {
 			t.Errorf("%s/%s -> %+v, %v", c.goos, c.goarch, src, err)
 		}
 	}
-	for _, c := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}, {"windows", "386"}} {
+	for _, c := range [][2]string{{"darwin", "386"}, {"freebsd", "amd64"}, {"linux", "386"}, {"windows", "386"}} {
 		_, err := GetFFmpegSource(c[0], c[1])
 		var na *NoAutoInstallError
 		if !errors.As(err, &na) || na.Hint == "" || ErrorCode(err) != protocol.ErrCodeEngineMissing {
 			t.Errorf("%v: want NoAutoInstallError with a hint and ENGINE_MISSING, got %v (%s)", c, err, ErrorCode(err))
 		}
 	}
-	if _, err := GetFFmpegSource("darwin", "arm64"); !strings.Contains(err.Error(), "brew install ffmpeg") {
-		t.Errorf("macOS message should say how to install ffmpeg: %v", err)
+	for _, arch := range []string{"amd64", "arm64"} {
+		src, err := GetFFmpegSource("darwin", arch)
+		if err != nil || src.Kind != "macos-"+arch || !strings.HasPrefix(src.URL, "https://github.com/eugeneware/ffmpeg-static/releases/download/b") {
+			t.Fatalf("macOS/%s: %+v, %v", arch, src, err)
+		}
 	}
+
 }
 
 func TestParseChecksum(t *testing.T) {
@@ -250,5 +254,22 @@ func TestInstallFFmpegFromTarXz(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(got); string(b) != "FFMPEG" {
 		t.Errorf("content %q", b)
+	}
+}
+
+func TestMacSetupRejectsUnverifiedTool(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		src, err := GetFFmpegSource("darwin", arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not a verified binary")) }))
+		t.Cleanup(srv.Close)
+		src.URL = srv.URL + "/"
+		dir := t.TempDir()
+		_, err = installFFmpegFrom(t.Context(), dir, src, "darwin", nil)
+		if ErrorCode(err) != protocol.ErrCodeEngineVerifyFail || len(dirEntries(t, dir)) != 0 {
+			t.Fatalf("unverified tools installed for %s: %v", arch, err)
+		}
 	}
 }

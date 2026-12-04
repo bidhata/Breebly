@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -31,6 +32,10 @@ func TestRealNetworkInstallFFmpeg(t *testing.T) {
 	out, err := exec.Command(got, "-version").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "ffmpeg version") {
 		t.Fatalf("installed ffmpeg does not run: %v %q", err, out)
+	}
+	probe := filepath.Join(bin, ffmpegBinaryNames(runtime.GOOS)[1])
+	if out, err := exec.CommandContext(t.Context(), probe, "-version").CombinedOutput(); err != nil || !strings.Contains(string(out), "ffprobe version") {
+		t.Fatalf("installed ffprobe does not run: %v %q", err, out)
 	}
 	if last.Status != "ready" {
 		t.Errorf("last progress event = %+v", last)

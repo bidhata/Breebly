@@ -70,8 +70,7 @@ const (
 )
 
 // GetFFmpegSource returns the verified download for this platform. The Windows x64 build is the smaller
-// "essentials" build (about 114 MB; the full build is 196 MB). macOS has no download whose checksum
-// Breebly can check, so it is not installed automatically.
+// "essentials" build. macOS uses a versioned pair of standalone binaries with pinned digests.
 func GetFFmpegSource(goos, goarch string) (ffmpegSource, error) {
 	switch {
 	case goos == "windows" && goarch == "amd64":
@@ -82,8 +81,8 @@ func GetFFmpegSource(goos, goarch string) (ffmpegSource, error) {
 		return ffmpegSource{btbnBase + "ffmpeg-master-latest-linux64-gpl.tar.xz", btbnBase + "checksums.sha256", "tar.xz"}, nil
 	case goos == "linux" && goarch == "arm64":
 		return ffmpegSource{btbnBase + "ffmpeg-master-latest-linuxarm64-gpl.tar.xz", btbnBase + "checksums.sha256", "tar.xz"}, nil
-	case goos == "darwin":
-		return ffmpegSource{}, &NoAutoInstallError{"ffmpeg", "Install it with: brew install ffmpeg"}
+	case goos == "darwin" && (goarch == "arm64" || goarch == "amd64"):
+		return ffmpegSource{URL: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/", Kind: "macos-" + goarch}, nil
 	default:
 		return ffmpegSource{}, &NoAutoInstallError{"ffmpeg", "Install ffmpeg with your package manager."}
 	}
@@ -123,40 +122,71 @@ func installFFmpegFrom(ctx context.Context, binDir string, src ffmpegSource, goo
 	defer os.RemoveAll(work)
 
 	emit("downloading", 0, "Downloading ffmpeg...")
-	archive := filepath.Join(work, "ffmpeg-archive")
-	if err := downloadFileWithProgress(ctx, src.URL, archive, "ffmpeg", onProgress); err != nil {
-		return "", fmt.Errorf("failed to download ffmpeg: %w", err)
-	}
-
-	emit("verifying", 100, "Checking the download...")
-	if err := verifyDownload(ctx, archive, path.Base(src.URL), src.ChecksumURL, "ffmpeg"); err != nil {
-		return "", err
-	}
-
-	emit("installing", 100, "Installing ffmpeg...")
 	names := ffmpegBinaryNames(goos)
 	extracted := filepath.Join(work, "out")
 	if err := os.MkdirAll(extracted, 0o755); err != nil {
 		return "", err
 	}
-	switch src.Kind {
-	case "zip":
-		err = extractFromZip(archive, extracted, names)
-	case "tar.xz":
-		err = extractFromTarXz(ctx, archive, extracted, names)
-	default:
-		err = fmt.Errorf("unknown archive type %q", src.Kind)
+	if strings.HasPrefix(src.Kind, "macos-") {
+		err = stageMacTools(ctx, src, extracted, onProgress)
+	} else {
+		archive := filepath.Join(work, "ffmpeg-archive")
+		if err := downloadFileWithProgress(ctx, src.URL, archive, "ffmpeg", onProgress); err != nil {
+			return "", fmt.Errorf("failed to download ffmpeg: %w", err)
+		}
+		emit("verifying", 100, "Checking the download...")
+		if err := verifyDownload(ctx, archive, path.Base(src.URL), src.ChecksumURL, "ffmpeg"); err != nil {
+			return "", err
+		}
+		switch src.Kind {
+		case "zip":
+			err = extractFromZip(archive, extracted, names)
+		case "tar.xz":
+			err = extractFromTarXz(ctx, archive, extracted, names)
+		default:
+			err = fmt.Errorf("unknown archive type %q", src.Kind)
+		}
 	}
 	if err != nil {
 		return "", err
 	}
-	for _, n := range names {
+	emit("installing", 100, "Installing ffmpeg...")
+	// Publish ffmpeg last: its presence is used to decide whether setup is complete.
+	for i := len(names) - 1; i >= 0; i-- {
+		n := names[i]
 		if err := os.Rename(filepath.Join(extracted, n), filepath.Join(binDir, n)); err != nil {
 			return "", fmt.Errorf("could not install %s: %w", n, err)
 		}
 	}
 	emit("ready", 100, "ffmpeg ready")
 	return filepath.Join(binDir, names[0]), nil
+}
+
+// Digests from the b6.1.1 release assets. Update these together with the tagged URL.
+func stageMacTools(ctx context.Context, src ffmpegSource, dir string, onProgress ProgressCallback) error {
+	arch := "arm64"
+	sums := [2]string{"a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584", "bb2db6f5d8cef919da12fbf592119a987202a8c060a886f3cab091f9cab90b64"}
+	if src.Kind == "macos-amd64" {
+		arch = "x64"
+		sums = [2]string{"ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894", "fa3add0ce901f7241abe0dfc0155d958fc834aca3f8ce61f87cc712ae669c1e0"}
+	}
+	for i, tool := range []string{"ffmpeg", "ffprobe"} {
+		file := filepath.Join(dir, tool)
+		if err := downloadFileWithProgress(ctx, src.URL+tool+"-darwin-"+arch, file, tool, onProgress); err != nil {
+			return err
+		}
+		sum, err := sha256File(file)
+		if err != nil {
+			return err
+		}
+		if sum != sums[i] {
+			return &VerifyError{tool, "the download does not match its published checksum"}
+		}
+		if err := os.Chmod(file, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // verifyDownload checks the file against the checksum published at checksumURL. A missing or unreadable

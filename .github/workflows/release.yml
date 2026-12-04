@@ -9,7 +9,23 @@ permissions:
   contents: write
 
 jobs:
+  macos-tools:
+    name: Verify first-run media tools on macOS
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -count=1 -run '^TestRealNetworkInstallFFmpeg$' ./host/internal/engine
+        env:
+          BREEBLY_NETWORK_TESTS: '1'
+
   release:
+    needs: macos-tools
     name: Build and Release
     runs-on: ubuntu-latest
     steps:
@@ -47,6 +63,7 @@ jobs:
         run: |
           sudo apt-get install -y zip
           make package-extension
+          sh scripts/package-setup.sh dist
           make checksums
 
       - name: Create GitHub Release
@@ -62,5 +79,6 @@ jobs:
             dist/extension-chrome.zip
             dist/extension-chrome-store.zip
             dist/extension-firefox.zip
+            dist/Breebly-*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

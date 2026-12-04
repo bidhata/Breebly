@@ -1,10 +1,10 @@
-VERSION ?= 1.0.0
+VERSION ?= 1.0.1
 BUILD_DIR ?= bin
 DIST_DIR ?= dist
 
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all test build build-all clean package-extension checksums e2e
+.PHONY: all test build build-all clean package-extension package-setup checksums e2e
 
 all: test build
 
@@ -55,8 +55,11 @@ package-extension:
 	cd /tmp/ext-firefox && zip -r $(CURDIR)/$(DIST_DIR)/extension-firefox.zip .
 	rm -rf /tmp/ext-chrome /tmp/ext-chrome-store /tmp/ext-firefox
 
+package-setup: build-all package-extension
+	sh scripts/package-setup.sh "$(DIST_DIR)"
+
 checksums:
-	cd $(DIST_DIR) && sha256sum * > SHA256SUMS.txt
+	cd $(DIST_DIR) && sha256sum breebly-companion-* test-suite-windows.exe *.zip > SHA256SUMS.txt
 
 clean:
 	rm -rf $(BUILD_DIR) $(DIST_DIR)

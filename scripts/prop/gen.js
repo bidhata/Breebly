@@ -70,6 +70,7 @@ function loadBackground({ store = {}, deferStorage = false, cookies = {}, cookie
     storage: { local: storage },
     runtime: {
       lastError: null,
+      getManifest: () => JSON.parse(readExt('manifest_chrome.json')),
       onMessage: mkEvt(),
       sendMessage(m) { sandboxLog.broadcasts.push(m); return Promise.resolve(); },
       connectNative() {

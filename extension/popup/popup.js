@@ -307,7 +307,7 @@ async function loadActiveTab() {
 
       sourceSelect.addEventListener('change', () => {
         const val = sourceSelect.value;
-        if (val === 'page') {
+        if (val === 'page' || val === 'auto') {
           mediaTitle.textContent = truncate(activeTabInfo.title, 80);
           sourceUrlPreview.textContent = hostnameOf(activeTabInfo.url);
         } else {
@@ -319,10 +319,8 @@ async function loadActiveTab() {
 
       // Layer 3: Scan DOM for embedded <video> and <source> elements as fallback
       if (tab.url && (tab.url.startsWith('http://') || tab.url.startsWith('https://'))) {
-        const domMedia = await scanDOMMedia(tab.id);
-        if (domMedia && domMedia.length > 0) {
-          updateStreamsDropdown(domMedia);
-        }
+        const { streams } = await scanDOMMedia(tab.id);
+        updateStreamsDropdown(streams);
       }
     }
   } catch (e) {
@@ -332,43 +330,61 @@ async function loadActiveTab() {
 
 async function scanDOMMedia(tabId) {
   try {
-    if (!api.scripting || !api.scripting.executeScript) return [];
-    const results = await api.scripting.executeScript({
-      target: { tabId },
+    const frames = await api.scripting.executeScript({
+      target: { tabId, allFrames: true },
       func: () => {
-        const found = [];
-        const elements = document.querySelectorAll('video, audio');
-        elements.forEach((v) => {
-          if (v.src && (v.src.startsWith('http://') || v.src.startsWith('https://'))) {
-            found.push({
-              url: v.src,
-              type: String(v.tagName || 'VIDEO').toUpperCase(),
-              referer: window.location.href,
-              origin: window.location.origin
-            });
+        const streams = [];
+        let playing = false;
+        for (const player of document.querySelectorAll('video, audio')) {
+          const active = !player.paused && !player.ended;
+          playing ||= active;
+          for (const url of [player.currentSrc, player.src, ...Array.from(player.querySelectorAll('source'), (s) => s.src)]) {
+            if (url && /^https?:\/\//i.test(url)) streams.push({ url, type: player.tagName, playing: active && url === player.currentSrc });
           }
-          const sources = v.querySelectorAll('source');
-          sources.forEach((s) => {
-            if (s.src && (s.src.startsWith('http://') || s.src.startsWith('https://'))) {
-              found.push({
-                url: s.src,
-                type: String(s.type || 'SOURCE').toUpperCase(),
-                referer: window.location.href,
-                origin: window.location.origin
-              });
-            }
-          });
-        });
-        return found;
+        }
+        // A MediaSource player often exposes only a blob URL. Its frame can still see the playlists it loaded.
+        if (playing) {
+          for (const entry of performance.getEntriesByType('resource')) {
+            const url = new URL(entry.name, location.href);
+            if (!/^https?:$/.test(url.protocol)) continue;
+            if (/\.(?:m3u8|mpd)$/i.test(url.pathname)) streams.push({ url: url.href, type: /\.mpd$/i.test(url.pathname) ? 'DASH' : 'HLS' });
+          }
+        }
+        return { playing, streams, origin: location.origin };
       }
     });
-    if (results && results[0] && Array.isArray(results[0].result)) {
-      return results[0].result;
+    const streams = [], playingFrames = [];
+    for (const { frameId, result } of frames) {
+      if (!result) continue;
+      if (result.playing) playingFrames.push(frameId);
+      for (const stream of result.streams) streams.push({ ...stream, frameId, origin: result.origin, referer: result.origin + '/' });
     }
+    return { streams, playingFrames };
   } catch (_) {
-    // Restricted tab or scripting not permitted
+    return { streams: [], playingFrames: [] }; // a restricted tab can still have network-detected sources
   }
-  return [];
+}
+
+// Prefer a playing element, then an adaptive master playlist. Never guess between different videos.
+function automaticSource(streams, playingFrames) {
+  const inPlayer = streams.filter((s) => playingFrames.includes(s.frameId));
+  const candidates = inPlayer.length ? inPlayer : streams;
+  const playing = candidates.filter((s) => s.playing);
+  if (playing.length === 1) return playing[0];
+  if (playing.length > 1) return null;
+  const manifests = candidates.filter((s) => ['HLS', 'DASH'].includes(s.type) || /\.(m3u8|mpd)$/i.test(new URL(s.url).pathname));
+  const masters = manifests.filter((s) => /\/(?:master\.m3u8|manifest\/video\.(?:m3u8|mpd))$/i.test(new URL(s.url).pathname));
+  if (masters.length) {
+    // Cloudflare can offer both HLS and DASH for one video. Prefer HLS for that same asset.
+    const first = new URL(masters[0].url);
+    if (masters.every((s) => {
+      const u = new URL(s.url);
+      return u.origin === first.origin && u.pathname.replace(/\.(mpd|m3u8)$/i, '') === first.pathname.replace(/\.(mpd|m3u8)$/i, '');
+    })) return masters.find((s) => /\.m3u8$/i.test(new URL(s.url).pathname)) || masters[0];
+  }
+  if (manifests.length === 1) return manifests[0];
+  if (candidates.length === 1 && /^(video|audio|mp4|webm)$/i.test(candidates[0].type)) return candidates[0];
+  return null;
 }
 
 // 4. State Synchronization
@@ -495,9 +511,36 @@ function updateStreamsDropdown(streams) {
 }
 
 // 5. Job Creation
-function handleStartDownload() {
-  const isPage = sourceSelect.value === 'page';
-  const targetUrl = isPage ? activeTabInfo.url : sourceSelect.value;
+async function handleStartDownload() {
+  if (startDownloadBtn.disabled) return;
+  const choice = sourceSelect.value;
+  const isPlaylist = playlistCheckbox.checked;
+  let source = detectedStreamsList.find((s) => s.url === choice);
+  if (choice === 'auto' && !isPlaylist && currentTabId !== null) {
+    startDownloadBtn.disabled = true;
+    try {
+      const [tab, frameMedia, state] = await Promise.all([
+        api.tabs.get(currentTabId), scanDOMMedia(currentTabId), api.runtime.sendMessage({ type: 'GET_STATE', tabId: currentTabId })
+      ]);
+      if (tab.url !== activeTabInfo.url) {
+        showToast('The page changed. Reopen Breebly on the video you want to save.');
+        return;
+      }
+      const byUrl = new Map();
+      for (const s of [...frameMedia.streams, ...(state?.detectedStreams || [])]) {
+        const previous = byUrl.get(s.url);
+        byUrl.set(s.url, { ...previous, ...s, playing: !!(s.playing || previous?.playing) });
+      }
+      const candidates = [...byUrl.values()];
+      updateStreamsDropdown(candidates);
+      source = automaticSource(candidates, frameMedia.playingFrames);
+    } catch (_) {
+      // A supported page URL still works when the browser cannot inspect a player.
+    } finally {
+      startDownloadBtn.disabled = false;
+    }
+  }
+  const targetUrl = source?.url || activeTabInfo.url;
 
   if (!targetUrl || (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://'))) {
     showToast('Open a page with a video first, then try again.');
@@ -506,22 +549,11 @@ function handleStartDownload() {
 
   const format = formatMp4Radio.checked ? 'mp4' : 'mp3';
   const quality = format === 'mp4' ? qualitySelect.value : bitrateSelect.value;
-  const isPlaylist = playlistCheckbox.checked;
   const playlistItems = isPlaylist ? playlistItemsInput.value.trim() : null;
   const playlistSubfolder = isPlaylist ? subfolderCheckbox.checked : true;
   const outputDir = downloadDirInput.value.trim();
   const passCookies = passCookiesCheckbox.checked;
   const customFlags = customFlagsInput.value.trim();
-
-  let referer = null;
-  let origin = null;
-  if (!isPage && detectedStreamsList) {
-    const s = detectedStreamsList.find((item) => item.url === targetUrl);
-    if (s) {
-      referer = s.referer || null;
-      origin = s.origin || null;
-    }
-  }
 
   const job = {
     url: targetUrl,
@@ -534,8 +566,8 @@ function handleStartDownload() {
     playlist_subfolder: playlistSubfolder,
     pass_cookies: passCookies && !manualCookieContent,
     cookies: manualCookieContent || null,
-    referer,
-    origin,
+    referer: source?.referer || null,
+    origin: source?.origin || null,
     pass_headers: passHeadersCheckbox ? passHeadersCheckbox.checked : true,
     custom_flags: customFlags
   };

@@ -20,7 +20,7 @@ import (
 	"breebly/host/internal/storage"
 )
 
-var version = "1.0.0"
+var version = "1.0.1"
 
 func main() {
 	// 1. Detect if invoked by browser via Native Messaging arguments:
@@ -38,6 +38,7 @@ func main() {
 	}
 
 	// 2. Parse standard CLI flags
+	setupFlag := flag.Bool("setup", false, "Copy the companion into your user folder and register it")
 	installFlag := flag.Bool("install", false, "Register Native Messaging host manifests and registry keys")
 	uninstallFlag := flag.Bool("uninstall", false, "Unregister and remove Native Messaging host manifests")
 	diagFlag := flag.Bool("diagnostic", false, "Run diagnostic checks for Native Messaging registration")
@@ -50,6 +51,10 @@ func main() {
 	if *versionFlag {
 		fmt.Printf("breebly-companion version %s\n", version)
 		return
+	}
+
+	if *setupFlag {
+		os.Exit(runSetup())
 	}
 
 	if *installFlag {

@@ -61,7 +61,7 @@ func ClassifyFailure(stderr string) (code, message string) {
 	}
 	if strings.Contains(low, "error: unsupported url:") || (strings.Contains(low, "[cloudflarestream]") && strings.Contains(low, "no video formats found")) {
 		return protocol.ErrCodeMediaSourceNeeded,
-			"Play the video, reopen Breebly, and choose the HLS or DASH stream under Other media found on this page. If none appears, try the site’s own download option."
+			"Start playing the video, then open Breebly and press Download again. If several videos are on the page, use Video source to choose one."
 	}
 	return protocol.ErrCodeYtdlpError, stderr
 }

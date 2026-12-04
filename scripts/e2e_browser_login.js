@@ -44,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ---------------------------------------------------------------- the members-only site
-function startSite(clip) {
+function startSite(clip, segments) {
   const sessions = new Set(), issued = [], log = [];
   const cookieOf = (req) => (/(?:^|;\s*)session=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
   const server = http.createServer((req, res) => {
@@ -63,6 +63,11 @@ function startSite(clip) {
         send(401, 'bad login');
       });
     }
+    if (url === '/lesson') return send(200, '<title>Demo workshop</title><iframe src="/lesson/player"></iframe>');
+    if (url === '/lesson/player') return send(200, '<script>fetch("/stream/manifest/video.m3u8?demo=1").then(r => r.text()).then(() => document.title="ready")</script>');
+    if (url === '/stream/manifest/video.m3u8') return send(200, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nmedia.m3u8\n', 'application/vnd.apple.mpegurl');
+    if (url === '/stream/manifest/media.m3u8') return send(200, '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/clip.ts\n#EXT-X-ENDLIST\n', 'application/vnd.apple.mpegurl');
+    if (url === '/clip.ts') return send(200, segments, 'video/mp2t');
     if (url === '/watch') return authed ? send(200, '<title>Members video</title><a id="v" href="/private/clip.mp4">Watch the members video</a>') : send(302, '', 'text/plain', { Location: '/login' });
     if (url === '/expire') { sessions.clear(); return send(200, 'server-side sessions cleared'); }
     if (url === '/logout') { sessions.clear(); return send(200, 'bye', 'text/plain', { 'Set-Cookie': 'session=; Max-Age=0; Path=/' }); }
@@ -87,7 +92,8 @@ function startSite(clip) {
   execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=6:size=640x360:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', clipPath]);
   const clip = fs.readFileSync(clipPath), clipSha = sha(clip);
-  const site = await startSite(clip), base = `http://127.0.0.1:${site.port}`;
+  const segments = execFileSync('ffmpeg', ['-loglevel','error','-i',clipPath,'-c','copy','-f','mpegts','pipe:1']);
+  const site = await startSite(clip, segments), base = `http://127.0.0.1:${site.port}`;
 
   // The extension exactly as the Chrome package ships it (pinned key included).
   const ext = path.join(work, 'ext'); fs.cpSync(path.join(ROOT, 'extension'), ext, { recursive: true });
@@ -134,6 +140,25 @@ function startSite(clip) {
     };
     const mp4s = (d) => fs.readdirSync(d, { recursive: true }).filter((f) => String(f).endsWith('.mp4')).map((f) => path.join(d, String(f)));
     const sawAfter = (idx) => site.log.slice(idx);
+
+    // Drive the default Download button on an HTML lesson containing a separate player frame.
+    const lesson = await ctx.newPage();
+    await lesson.goto(base + '/lesson');
+    await lesson.frames()[1].waitForFunction(() => document.title === 'ready');
+    await lesson.bringToFront();
+    await popup.reload();
+    await popup.waitForFunction(() => document.querySelector('#mediaTitle').textContent === 'Demo workshop');
+    const autoOut = path.join(work, 'out', 'auto');
+    await popup.locator('.more-options > summary').click();
+    await popup.locator('#downloadDirInput').fill(autoOut);
+    await popup.locator('#startDownloadBtn').click();
+    await popup.waitForFunction(() => document.querySelector('#queueTab').classList.contains('active'));
+    const autoState = await send({ type: 'GET_STATE' });
+    const auto = [...autoState.activeJobs, ...autoState.queuedJobs, ...autoState.history].find(j => j.title === 'Demo workshop');
+    check('Download automatically selects the observed iframe playlist with its query intact', auto?.url === base + '/stream/manifest/video.m3u8?demo=1');
+    const autoDone = auto && await outcome(auto.job_id);
+    check('embedded lesson downloads without source selection, sign-in, or expert flags', autoDone?.status === 'completed' && !autoDone.pass_cookies && !autoDone.custom_flags && mp4s(autoOut).length === 1);
+    await lesson.close();
 
     for (let c = 1; c <= CYCLES; c++) {
       console.log(`\n=== cycle ${c}/${CYCLES} ===`);

@@ -69,12 +69,14 @@
       </section>
 
       <!-- Only shown when extra streams were detected on the page -->
-      <section class="form-group hidden" id="sourceGroup">
-        <label for="sourceSelect">Other media found on this page</label>
+      <details class="form-group hidden" id="sourceGroup">
+        <summary>Change video source</summary>
+        <label for="sourceSelect">Video source</label>
         <select id="sourceSelect" class="form-control">
+          <option value="auto" selected>Automatic (recommended)</option>
           <option value="page" id="pageSourceOption">This page</option>
         </select>
-      </section>
+      </details>
 
       <!-- Video / Audio -->
       <section class="form-group">

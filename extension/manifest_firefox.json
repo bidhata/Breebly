@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Breebly - Video & Audio Downloader",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Save supported video and audio from webpages, then manage downloads with the Breebly desktop companion.",
   "homepage_url": "https://github.com/bidhata/Breebly",
   "browser_specific_settings": {
