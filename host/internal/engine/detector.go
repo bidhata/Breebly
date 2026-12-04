@@ -29,12 +29,17 @@ func GetManagedBinDir() (string, error) {
 
 // FindBinary looks for the binary in managed bin directory first, then in system PATH.
 func FindBinary(name string) (string, bool) {
+	binDir, _ := GetManagedBinDir()
+	return findBinary(binDir, name)
+}
+
+func findBinary(binDir, name string) (string, bool) {
 	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
 		name += ".exe"
 	}
 
 	// 1. Check managed bin dir
-	if binDir, err := GetManagedBinDir(); err == nil {
+	if binDir != "" {
 		managedPath := filepath.Join(binDir, name)
 		// A file that cannot run (no execute bit) must not hide a working binary on PATH.
 		if fi, err := os.Stat(managedPath); err == nil && !fi.IsDir() && (runtime.GOOS == "windows" || fi.Mode()&0o111 != 0) {
@@ -56,12 +61,15 @@ func DetectEngineStatus(ctx context.Context) protocol.EngineStatus {
 	defer cancel()
 
 	status := protocol.EngineStatus{}
+	binDir, _ := GetManagedBinDir()
+	cachePath := versionCachePath()
+	cache := loadVersionCache(cachePath)
 
 	// yt-dlp
-	if path, found := FindBinary("yt-dlp"); found {
+	if path, found := findBinary(binDir, "yt-dlp"); found {
 		status.Ytdlp.Installed = true
 		status.Ytdlp.Path = path
-		status.Ytdlp.Version = cachedVersion(path, func() string {
+		status.Ytdlp.Version = cache.version(cachePath, path, func() string {
 			if out, err := exec.CommandContext(ctxTimeout, path, "--version").Output(); err == nil {
 				return strings.TrimSpace(string(out))
 			}
@@ -70,10 +78,10 @@ func DetectEngineStatus(ctx context.Context) protocol.EngineStatus {
 	}
 
 	// ffmpeg
-	if path, found := FindBinary("ffmpeg"); found {
+	if path, found := findBinary(binDir, "ffmpeg"); found {
 		status.FFmpeg.Installed = true
 		status.FFmpeg.Path = path
-		status.FFmpeg.Version = cachedVersion(path, func() string {
+		status.FFmpeg.Version = cache.version(cachePath, path, func() string {
 			out, err := exec.CommandContext(ctxTimeout, path, "-version").Output()
 			if err != nil {
 				return ""

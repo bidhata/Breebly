@@ -16,7 +16,7 @@ var (
 	playlistItemRegex = regexp.MustCompile(`(?i)\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)`)
 
 	// Matches: [download] Destination: /path/to/file.mp4
-	destinationRegex = regexp.MustCompile(`(?i)\[download\]\s+Destination:\s+(.+)`)
+	destinationRegex = regexp.MustCompile(`(?i)\[(?:download|ExtractAudio)\]\s+Destination:\s+(.+)`)
 
 	// Matches: [Merger] Merging formats into "/path/to/file.mp4"
 	mergerRegex = regexp.MustCompile(`(?i)\[Merger\]\s+Merging formats into "([^"]+)"`)

@@ -136,16 +136,20 @@ func (s *StateStore) BeginJob(job *PersistedJob) error {
 	}
 	s.leases[job.JobID] = lease
 	if err := s.upsertLocked(job); err != nil {
-		s.releaseLease(job.JobID)
+		s.releaseLease(job.JobID, guard)
 		return err
 	}
 	return nil
 }
 
-func (s *StateStore) releaseLease(id string) {
+// Closing our own handle is always safe. Only the guard holder may remove the
+// pathname: another process could otherwise have just locked the same file.
+func (s *StateStore) releaseLease(id string, guard *os.File) {
 	if f := s.leases[id]; f != nil {
 		f.Close()
-		os.Remove(s.leasePath(id))
+		if guard != nil {
+			os.Remove(s.leasePath(id))
+		}
 		delete(s.leases, id)
 	}
 }
@@ -163,12 +167,14 @@ func (s *StateStore) SaveJob(job *PersistedJob) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	guard, err := s.lockFile()
+	if guard != nil {
+		defer guard.Close()
+	}
+	if !job.Live() {
+		defer s.releaseLease(job.JobID, guard)
+	}
 	if err != nil {
 		return err
-	}
-	defer guard.Close()
-	if !job.Live() {
-		defer s.releaseLease(job.JobID)
 	}
 	return s.upsertLocked(job)
 }
@@ -180,9 +186,13 @@ func (s *StateStore) upsertLocked(job *PersistedJob) error {
 	}
 
 	// Update existing or prepend new
+	var justFinished *PersistedJob
 	found := false
 	for i, existing := range jobs {
 		if existing.JobID == job.JobID {
+			if existing.Live() && !job.Live() {
+				justFinished = job
+			}
 			jobs[i] = job
 			found = true
 			break
@@ -193,17 +203,24 @@ func (s *StateStore) upsertLocked(job *PersistedJob) error {
 		jobs = append([]*PersistedJob{job}, jobs...)
 	}
 
-	// Limit finished history independently of live entries, which recovery must always be able to find.
+	return s.saveLocked(s.limitHistory(jobs, justFinished))
+}
+
+// Preserve order, reserving one finished slot for the job whose terminal state
+// is being published. All live records remain exempt from the cap.
+func (s *StateStore) limitHistory(jobs []*PersistedJob, justFinished *PersistedJob) []*PersistedJob {
+	limit := s.maxItems
+	if justFinished != nil {
+		limit--
+	}
 	finished := 0
-	jobs = slices.DeleteFunc(jobs, func(j *PersistedJob) bool {
-		if j.Live() {
+	return slices.DeleteFunc(jobs, func(j *PersistedJob) bool {
+		if j == justFinished || j.Live() {
 			return false
 		}
 		finished++
-		return finished > s.maxItems
+		return finished > limit
 	})
-
-	return s.saveLocked(jobs)
 }
 
 func (s *StateStore) saveLocked(jobs []*PersistedJob) error {
@@ -213,8 +230,7 @@ func (s *StateStore) saveLocked(jobs []*PersistedJob) error {
 	}
 
 	// Write a uniquely named temp file next to the destination, then rename it over the old file in one
-	// step. Rename replaces an existing file atomically (also on Windows), so there is never a moment
-	// without a complete jobs.json, and two host processes cannot trample each other's temp file.
+	// step. On filesystems with atomic rename, readers see only complete snapshots.
 	tmp, err := os.CreateTemp(filepath.Dir(s.filePath), filepath.Base(s.filePath)+".tmp-*")
 	if err != nil {
 		return err
@@ -287,8 +303,9 @@ func (s *StateStore) RecoverInterrupted() ([]*PersistedJob, error) {
 		j.UpdatedAt = time.Now().UTC()
 		modified = true
 	}
-	if modified {
-		return jobs, s.saveLocked(jobs)
+	retained := s.limitHistory(jobs, nil)
+	if modified || len(retained) != len(jobs) {
+		return retained, s.saveLocked(retained)
 	}
 	return jobs, nil
 }

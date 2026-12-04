@@ -121,10 +121,16 @@ func FuzzPropFrameRoundTrip(f *testing.F) {
 	f.Add([]byte{0})
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		var b bytes.Buffer
-		err := NewWriter(&b, 0).WriteMessage(payload)
+		err := NewWriter(&b, DefaultMaxReadSize).WriteMessage(payload)
 		if len(payload) == 0 {
 			if !errors.Is(err, ErrZeroLength) || b.Len() != 0 {
 				t.Fatalf("empty payload: err=%v written=%d", err, b.Len())
+			}
+			return
+		}
+		if uint64(len(payload)) > uint64(DefaultMaxReadSize) {
+			if !errors.Is(err, ErrMessageTooLarge) || b.Len() != 0 {
+				t.Fatalf("oversize payload: err=%v written=%d", err, b.Len())
 			}
 			return
 		}

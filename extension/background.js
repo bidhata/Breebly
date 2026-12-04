@@ -8,13 +8,14 @@ const HOST_NAME = 'com.breebly.host';
 // State
 let nativePort = null;
 let detectedStreams = {}; // tabId -> Array of { url, mime, referer, origin, timestamp }
+let streamRevision = 0; // Lets an open popup discover new sources without polling on every progress tick.
 let activeJobs = {};      // jobId -> job details + progress
 let queuedJobs = [];      // Array of job specs
 let history = [];         // Max 50 finished jobs
 let bootstrapStatus = null; // { component, status, percent, message }
 let hostConnected = false;
 let hostEngine = null;
-let hostWaiters = [];     // resolvers waiting for the companion to answer hello (or to disconnect)
+const hostWaiters = new Set(); // callbacks waiting for hello, disconnect, or timeout
 
 // Cookie files live only in this worker. The durable queue records whether a file must be reselected.
 const manualCookies = new Map();
@@ -23,7 +24,7 @@ let snapshotReady = false;
 let loadingState = true;
 const afterLoad = [];
 const queueWrites = [];
-const savingJobs = new Set();
+let pendingWaitingEdits = 0;
 api.storage.local.get(['history', 'downloadQueue', 'maxConcurrent'], (res) => {
   history = Array.isArray(res.history) ? res.history : [];
   const saved = res.downloadQueue || {};
@@ -54,19 +55,29 @@ function queueRecord(job) {
   return record;
 }
 
-// Serialize storage writes. A start is posted only after its dispatched record is durable.
-function saveQueue(done = () => {}) {
-  const data = {
-    downloadQueue: { waiting: queuedJobs.map(queueRecord), dispatched: Object.values(activeJobs).map(queueRecord) },
-    history: history.slice()
-  };
-  queueWrites.push(() => api.storage.local.set(data, () => {
-    const error = api.runtime.lastError?.message;
-    try { done(error); } finally {
-      queueWrites.shift();
-      if (queueWrites.length) queueWrites[0]();
-    }
-  }));
+// Build each snapshot when its turn starts, after earlier writes have settled.
+// Waiting edits are pure: on success apply the edit to the current list (host
+// reconciliation may have removed an entry while storage was pending).
+function saveQueue(done = () => {}, editWaiting) {
+  if (editWaiting) pendingWaitingEdits++;
+  queueWrites.push(() => {
+    const waiting = editWaiting ? editWaiting(queuedJobs) : queuedJobs;
+    const data = {
+      downloadQueue: { waiting: waiting.map(queueRecord), dispatched: Object.values(activeJobs).map(queueRecord) },
+      history: history.slice()
+    };
+    api.storage.local.set(data, () => {
+      const error = api.runtime.lastError?.message;
+      if (editWaiting) {
+        if (!error) queuedJobs = editWaiting(queuedJobs);
+        pendingWaitingEdits--;
+      }
+      try { done(error); } finally {
+        queueWrites.shift();
+        if (queueWrites.length) queueWrites[0]();
+      }
+    });
+  });
   if (queueWrites.length === 1) queueWrites[0]();
 }
 
@@ -145,17 +156,20 @@ function sendNativeMessage(msg) {
 
 // Resolves every pending waitForHost() with the current connection state.
 function settleHostWaiters() {
-  const waiters = hostWaiters;
-  hostWaiters = [];
-  waiters.forEach((resolve) => resolve(hostConnected));
+  for (const finish of hostWaiters) finish();
 }
 
 // Resolves with whether the companion is connected, waiting up to `ms` for it to answer hello.
 function waitForHost(ms) {
   if (hostConnected) return Promise.resolve(true);
   return new Promise((resolve) => {
-    hostWaiters.push(resolve);
-    setTimeout(() => resolve(hostConnected), ms);
+    function finish() {
+      clearTimeout(timer);
+      hostWaiters.delete(finish);
+      resolve(hostConnected);
+    }
+    const timer = setTimeout(finish, ms);
+    hostWaiters.add(finish);
   });
 }
 
@@ -283,17 +297,14 @@ function handleNativeMessage(msg) {
       percent: msg.percent || 0,
       message: msg.message || ''
     };
-    if (msg.status === 'ready') {
-      setTimeout(() => { bootstrapStatus = null; }, 3000);
-    } else if (msg.status === 'failed') {
-      // Show the problem for a while, then clear it so the banner does not stay on screen forever.
-      const failed = bootstrapStatus;
+    if (msg.status === 'ready' || msg.status === 'failed') {
+      const finished = bootstrapStatus;
       setTimeout(() => {
-        if (bootstrapStatus === failed) {
+        if (bootstrapStatus === finished) {
           bootstrapStatus = null;
           broadcastToPopup({ type: 'BOOTSTRAP_UPDATE', status: null });
         }
-      }, 15000);
+      }, msg.status === 'ready' ? 3000 : 15000);
     }
     broadcastToPopup({ type: 'BOOTSTRAP_UPDATE', status: bootstrapStatus });
     return;
@@ -318,8 +329,7 @@ function handleNativeMessage(msg) {
       if (msg.item_index) job.item_index = msg.item_index;
       if (msg.item_total) job.item_total = msg.item_total;
     }
-    syncState();
-    broadcastToPopup({ type: 'JOB_PROGRESS', job_id: msg.job_id, data: msg });
+    broadcastToPopup({ type: 'JOB_PROGRESS', job_id: msg.job_id, data: msg, streamRevision });
     return;
   }
 
@@ -347,6 +357,8 @@ function handleNativeMessage(msg) {
       job.status = msg.code === 'CANCELLED' ? 'cancelled' : 'failed';
       job.error_message = msg.message || 'Download failed';
       job.error_code = msg.code || '';
+      // A host-side storage failure can precede creation of any durable host row.
+      job.local_only = msg.code === 'INTERNAL_ERROR';
       job.completed_at = new Date().toISOString();
 
       addToHistory(job);
@@ -418,9 +430,8 @@ function syncState() {
 }
 
 function checkQueue() {
-  if (!hostConnected || !snapshotReady) return;
+  if (!hostConnected || !snapshotReady || pendingWaitingEdits) return;
   while (queuedJobs.length && Object.keys(activeJobs).length < maxConcurrent) {
-    if (savingJobs.has(queuedJobs[0].job_id)) break;
     const job = queuedJobs.shift();
     activeJobs[job.job_id] = { ...job, status: 'starting', percent: 0 };
     const port = nativePort;
@@ -542,6 +553,7 @@ function rememberStream(details, type, headers = {}) {
   if (details.tabId < 0 || !type) return;
   const streams = detectedStreams[details.tabId] ||= [];
   const index = streams.findIndex((s) => s.url === details.url && s.frameId === details.frameId);
+  if (index < 0) streamRevision++;
   const previous = index < 0 ? {} : streams.splice(index, 1)[0];
   streams.push({ ...previous, url: details.url, type, frameId: details.frameId, timestamp: Date.now(), ...headers });
   // HLS/DASH playlists are needed for the whole download. Segment requests must not evict them.
@@ -555,8 +567,9 @@ function rememberStream(details, type, headers = {}) {
 const pendingMediaHeaders = new Map();
 if (api.webRequest && api.webRequest.onBeforeSendHeaders) {
   const onSendHeaders = (details) => {
+    if (details.tabId < 0) return;
     const type = classifyStreamUrl(details.url);
-    if (details.tabId < 0 || (!type && !['xmlhttprequest', 'media'].includes(details.type))) return;
+    if (!type && !['xmlhttprequest', 'media'].includes(details.type)) return;
     const headers = {};
     for (const h of details.requestHeaders || []) {
       const name = h.name.toLowerCase();
@@ -626,8 +639,13 @@ function handlePopupMessage(msg, sendResponse) {
         history,
         bootstrapStatus,
         hostConnected,
+        streamRevision,
         detectedStreams: detectedStreams[tabId] || []
       });
+      break;
+    }
+    case 'GET_STREAMS': {
+      sendResponse(detectedStreams[msg.tabId] || []);
       break;
     }
     case 'REFRESH_HISTORY': {
@@ -653,40 +671,38 @@ function handlePopupMessage(msg, sendResponse) {
     }
     case 'ENQUEUE_JOB': {
       const job = queueRecord({ ...msg.job, job_id: generateUUID(), needs_cookie_file: !!msg.job.cookies });
-      if (job.needs_cookie_file) manualCookies.set(job.job_id, msg.job.cookies);
-      queuedJobs.push(job);
-      savingJobs.add(job.job_id);
       saveQueue((error) => {
-        savingJobs.delete(job.job_id);
         if (error) {
-          queuedJobs = queuedJobs.filter((j) => j !== job);
-          manualCookies.delete(job.job_id);
           sendResponse({ ok: false, error });
         } else {
+          if (job.needs_cookie_file) manualCookies.set(job.job_id, msg.job.cookies);
           sendResponse({ ok: true, job_id: job.job_id });
           if (!nativePort) getNativePort();
-          checkQueue();
         }
+        checkQueue();
         syncState();
-      });
+      }, (waiting) => [...waiting, job]);
       break;
     }
     case 'CANCEL_JOB': {
       const jobId = msg.job_id;
-      // If queued, remove directly
-      const qIdx = queuedJobs.findIndex((j) => j.job_id === jobId);
-      if (qIdx !== -1) {
-        queuedJobs.splice(qIdx, 1);
-        manualCookies.delete(jobId);
-        saveQueue();
-        syncState();
-      } else if (activeJobs[jobId] && activeJobs[jobId].status === 'starting' && !activeJobs[jobId].host_started) {
+      if (queuedJobs.some((job) => job.job_id === jobId)) {
+        saveQueue((error) => {
+          if (!error) manualCookies.delete(jobId);
+          sendResponse(error ? { ok: false, error } : { ok: true });
+          checkQueue();
+          syncState();
+        }, (waiting) => waiting.filter((job) => job.job_id !== jobId));
+        break;
+      }
+      if (activeJobs[jobId] && activeJobs[jobId].status === 'starting' && !activeJobs[jobId].host_started) {
         // Still gathering cookies: the companion has never heard of this job, so cancelling it there is meaningless.
         addToHistory({ ...activeJobs[jobId], status: 'cancelled', local_only: true });
         manualCookies.delete(jobId);
         delete activeJobs[jobId];
-        saveQueue();
+        saveQueue((error) => sendResponse(error ? { ok: false, error } : { ok: true }));
         checkQueue();
+        break;
       } else {
         // Active job, send cancel to native host
         sendNativeMessage({
@@ -700,11 +716,17 @@ function handlePopupMessage(msg, sendResponse) {
       break;
     }
     case 'CLEAR_QUEUE': {
-      for (const job of queuedJobs) manualCookies.delete(job.job_id);
-      queuedJobs = [];
-      saveQueue();
-      syncState();
-      sendResponse({ ok: true });
+      saveQueue((error) => {
+        // Enqueues after this clear have not committed; active jobs keep their files.
+        if (!error) {
+          for (const id of manualCookies.keys()) {
+            if (!activeJobs[id]) manualCookies.delete(id);
+          }
+        }
+        sendResponse(error ? { ok: false, error } : { ok: true });
+        checkQueue();
+        syncState();
+      }, () => []);
       break;
     }
     case 'CLEAR_HISTORY': {

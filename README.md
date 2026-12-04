@@ -56,7 +56,7 @@ Download one kit with both extension folders, the companion, and **START HERE.tx
 <details>
 <summary>Build from source instead</summary>
 
-From the repository root with [Go 1.25.3+](https://go.dev/dl/), run `go build -o breebly-companion ./host/cmd/breebly-companion` (use `breebly-companion.exe` on Windows), then open that binary. On a Unix-like build machine `make package-setup` builds the binaries, packages both browser extensions, and assembles the setup kits (requires `make`, `zip`, and `unzip`).
+From the repository root with [Go 1.25.3+](https://go.dev/dl/), run `go build -o breebly-companion ./host/cmd/breebly-companion` (use `breebly-companion.exe` on Windows), then open that binary. On a Unix-like build machine `make package-setup` builds the binaries, packages both browser extensions, and assembles the setup kits (requires Python 3, `make`, `zip`, and `unzip`).
 
 </details>
 
@@ -83,7 +83,7 @@ node scripts/test_extension_cookies.js
 
 Two tests worth reading: [the real-browser sign-in test](scripts/e2e_browser_login.js) checks that a local members-only clip stays inaccessible when sharing is off and downloads byte-for-byte when you opt in. [The crash-recovery test](host/internal/storage/store_test.go) starts a second process, verifies that its running job survives a history refresh, then kills the owner and checks that the job becomes *interrupted*.
 
-For the full end-to-end suite, run `make e2e` with Node.js, Python 3, FFmpeg, Playwright Chromium, and network access. To build distributable artifacts on a Unix-like system, use `make build-all package-extension` (requires `make` and `zip`). The [release workflow](.github/workflows/release.yml) packages tagged builds for Windows, macOS, and Linux.
+For the full end-to-end suite, run `make e2e` with Node.js, Python 3, FFmpeg, Playwright Chromium, and network access. To build distributable artifacts on a Unix-like system, use `make build-all package-extension` (requires `make` and Python 3). The [release workflow](.github/workflows/release.yml) packages tagged builds for Windows, macOS, and Linux.
 
 ---
 

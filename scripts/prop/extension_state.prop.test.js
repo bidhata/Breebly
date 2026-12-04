@@ -446,3 +446,119 @@ test('Confirmed protection links to the browsing page; uncertain records remain 
   assert.ok(render({ error_code: 'YTDLP_ERROR', error_message: 'Widevine metadata unavailable' }).some(n => n.textContent === 'Retry'));
   assert.equal(p.sent.length, 0);
 });
+
+test('Progress deltas match a fresh snapshot, preserve card identity, and read sources only after discovery', () => {
+  const r = G.rng(SEED);
+  const h = connected({ store: { maxConcurrent: 3 } });
+  const jobs = Array.from({ length: 5 }, (_, i) => h.msg({ type: 'ENQUEUE_JOB', job: { title: `Fixture ${i}`, url: `https://media.example/${i}` } }).job_id);
+  h.host({ event: 'job_complete', job_id: jobs[0] });
+  const p = G.loadPopup();
+  const requests = [];
+  p.ctx.chrome.runtime.sendMessage = (msg, cb) => { requests.push(msg); cb?.(h.msg(msg)); };
+  p.call('currentTabId = 7; loadState()');
+  requests.length = 0;
+  const deliver = p.call('handleBackgroundMessage');
+  h.chrome.runtime.sendMessage = (msg) => { deliver(structuredClone(msg)); return Promise.resolve(); };
+  const cards = p.els.queueJobList.children.slice();
+  const historyCard = p.els.historyJobList.children[0];
+  const badgeWrites = h.log.badge.length;
+  const stored = JSON.stringify(h.store);
+  for (let i = 0; i < 100; i++) {
+    const id = r.pick(jobs); // includes a completed job and one waiting job
+    const data = { event: r.pick(['progress', 'job_update']), job_id: id, percent: r.pick([0, undefined, r.next() * 100]),
+      status: r.pick(['merging', 'downloading', undefined]), speed: r.pick(['2 MiB/s', '', undefined]), eta: r.pick(['00:10', undefined]) };
+    if (i === 25) sniff(h, 7, 'https://cdn.example/first.mp4');
+    if (i === 35) sniff(h, 7, 'https://cdn.example/first.mp4'); // cache hit; no extra read
+    h.host(data);
+    assert.equal(p.els.historyJobList.children[0], historyCard);
+    const state = h.msg({ type: 'GET_STATE', tabId: 7 });
+    for (const [index, job] of [...state.activeJobs, ...state.queuedJobs].entries()) {
+      const card = p.els.queueJobList.children[index];
+      assert.equal(card, cards[index]);
+      const [, progress, info] = card.children;
+      assert.equal(progress.attrs['aria-valuenow'], String(Math.round(job.percent || 0)));
+      assert.equal(progress.children[0].style.width, `${job.percent || 0}%`);
+      assert.equal(info.children[0].textContent, job.status || 'Queued');
+      const speed = job.speed ? `${job.percent ? job.percent.toFixed(1) + '%' : ''} • ${job.speed} ${job.eta ? '• ETA ' + job.eta : ''}` : '';
+      assert.equal(info.children[1].textContent, index < state.activeJobs.length ? speed : 'Up next');
+    }
+  }
+  assert.deepEqual(requests.map(m => [m.type, m.tabId]), [['GET_STREAMS', 7]]);
+  assert.equal(p.els.sourceSelect.children[0].value, 'https://cdn.example/first.mp4');
+  assert.equal(h.log.badge.length, badgeWrites);
+  assert.equal(JSON.stringify(h.store), stored);
+  h.host({ event: 'job_complete', job_id: jobs[1] });
+  h.host({ event: 'progress', job_id: jobs[1], percent: 42 });
+  assert.equal(p.call(`activeProgress.has(${JSON.stringify(jobs[1])})`), false);
+  assert.equal(p.els.queueJobList.children.length, 3);
+});
+
+test('Delayed bootstrap cleanup clears only the terminal status that scheduled it', () => {
+  const h = connected();
+  const timers = [];
+  h.ctx.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  for (const status of ['ready', 'failed']) {
+    h.host({ event: 'bootstrap', component: 'tool-a', status });
+    h.host({ event: 'bootstrap_progress', component: 'tool-b', status: 'downloading' });
+    timers.shift().fn();
+    assert.equal(h.msg({ type: 'GET_STATE' }).bootstrapStatus.component, 'tool-b');
+    h.host({ event: 'bootstrap', component: 'tool-b', status });
+    const timer = timers.shift();
+    assert.equal(timer.ms, status === 'ready' ? 3000 : 15000);
+    timer.fn();
+    assert.equal(h.msg({ type: 'GET_STATE' }).bootstrapStatus, null);
+  }
+});
+
+test('Concurrent reconnect waits release both their resolver and timeout on every outcome', async () => {
+  const h = G.loadBackground();
+  const timers = new Set();
+  h.ctx.setTimeout = (fn) => { timers.add(fn); return fn; };
+  h.ctx.clearTimeout = (fn) => timers.delete(fn);
+  const wait = () => h.ctx.waitForHost(3000);
+  for (let count = 1; count <= 8; count++) {
+    const waits = Array.from({ length: count }, wait);
+    const expired = Math.floor(count / 2);
+    for (const expire of [...timers].slice(0, expired)) expire();
+    assert.equal(h.peek('hostWaiters.size'), count - expired);
+    h.host({ event: 'hello_result' });
+    assert.deepEqual(await Promise.all(waits), waits.map((_, i) => i >= expired));
+    assert.equal(timers.size, 0);
+    assert.equal(h.peek('hostWaiters.size'), 0);
+    h.disconnectLast();
+    h.msg({ type: 'GET_STATE' });
+  }
+});
+
+test('Opening mid-transfer: late read replies cannot erase newer progress or resurrect a finished card', () => {
+  for (const terminal of [false, true]) {
+    const p = G.loadPopup();
+    const replies = [];
+    p.ctx.chrome.runtime.sendMessage = (m, cb) => { if (m.type === 'GET_STATE') replies.push(cb); };
+    const snapshot = { activeJobs: [{job_id:'a', percent:7}], queuedJobs:[], history:[], streamRevision:0, hostConnected:true };
+    const receive = p.call('handleBackgroundMessage');
+    p.call('loadState()');
+    for (const percent of [42, 63]) receive({ type:'JOB_PROGRESS', job_id:'a', data:{percent}, streamRevision:0 });
+    if (terminal) receive({ ...snapshot, type:'STATE_SNAPSHOT', activeJobs:[], history:[{job_id:'a',status:'completed'}] });
+    replies[0](snapshot);
+    if (terminal) {
+      assert.equal(p.els.queueJobList.children[0], p.els.emptyQueueMsg);
+      assert.ok(p.walk(p.els.historyJobList).some(n=>n.textContent==='Completed'));
+    } else {
+      assert.equal(p.els.queueJobList.children[0].children[1].attrs['aria-valuenow'], '63');
+    }
+  }
+});
+
+test('Host persistence failure remains visible across an empty snapshot without replaying the job', () => {
+  const h = connected();
+  const id = h.msg({ type: 'ENQUEUE_JOB', job: { url: 'https://media.example/fixture' } }).job_id;
+  h.host({ event: 'job_error', job_id: id, code: 'INTERNAL_ERROR', message: 'Could not save this job' });
+  const restored = G.loadBackground({ store: h.store });
+  restored.host({ event: 'hello_result', engine: {} });
+  restored.host({ event: 'list_jobs_result', history: [] });
+  assert.deepEqual(ids(restored, 'history').map(j => [j.job_id, j.error_code]), [[id, 'INTERNAL_ERROR']]);
+  assert.deepEqual(startsFor(restored, id), []);
+  restored.host({ event: 'list_jobs_result', history: [{ job_id: id, state: 'failed', error_code: 'INVALID_REQUEST' }] });
+  assert.deepEqual(ids(restored, 'history').map(j => [j.job_id, j.error_code]), [[id, 'INVALID_REQUEST']]);
+});

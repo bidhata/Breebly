@@ -88,6 +88,8 @@ func NewFileLogger(logDir string, minLevel Level) (*Logger, error) {
 	}, nil
 }
 
+var oneLine = strings.NewReplacer("\r", "\\r", "\n", "\\n")
+
 // Log writes a leveled, redacted log entry.
 func (l *Logger) Log(lvl Level, component string, format string, args ...any) {
 	if lvl < l.minLevel {
@@ -96,12 +98,11 @@ func (l *Logger) Log(lvl Level, component string, format string, args ...any) {
 
 	rawMsg := fmt.Sprintf(format, args...)
 	// One call is one line: escape line breaks so a message cannot forge a second log record.
-	oneLine := strings.NewReplacer("\r", "\\r", "\n", "\\n")
 	redactedMsg := oneLine.Replace(RedactString(rawMsg))
 	component = oneLine.Replace(RedactString(component))
 
 	timestamp := time.Now().UTC().Format(time.RFC3339)
-	entry := fmt.Sprintf("[%s] [%s] [%s] %s\n", timestamp, lvl.String(), component, redactedMsg)
+	entry := fmt.Appendf(nil, "[%s] [%s] [%s] %s\n", timestamp, lvl.String(), component, redactedMsg)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -111,7 +112,7 @@ func (l *Logger) Log(lvl Level, component string, format string, args ...any) {
 	}
 
 	if l.out != nil {
-		_, _ = l.out.Write([]byte(entry))
+		_, _ = l.out.Write(entry)
 	}
 }
 

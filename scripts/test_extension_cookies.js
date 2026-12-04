@@ -23,4 +23,7 @@ assert.deepStrictEqual(out[1].split('\t'), ['.site.com', 'TRUE', '/a', 'FALSE', 
 assert.deepStrictEqual(out[2].split('\t'), ['.api.site.com', 'TRUE', '/', 'FALSE', '0', 'dom', 'y'], 'non-host-only cookie gets a leading dot');
 for (const l of out) assert.strictEqual(l.split('\t').length, 7, 'every line has the 7 Netscape fields');
 assert.ok(formatNetscapeCookies([]).startsWith('# Netscape HTTP Cookie File'), 'header is required by yt-dlp');
+const { execFileSync } = require('node:child_process');
+const fixture = execFileSync(process.execPath, [require.resolve('./extension_cookie_tools'), 'netscape', 'site.example', 'padded=abc=='], { encoding: 'utf8' });
+assert.equal(fixture.split('\n').pop().split('\t')[6], 'abc==', 'the CLI preserves equals signs in cookie values');
 console.log(`extension cookie tests passed (${hosts.length} URL-scope cases + format checks)`);

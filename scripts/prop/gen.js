@@ -92,7 +92,7 @@ function loadBackground({ store = {}, deferStorage = false, cookies = {}, cookie
     },
   };
   const ctx = vm.createContext({ chrome, navigator: { userAgent: 'UA' }, console: { warn() {}, error() {}, log() {} },
-    URL, setTimeout, Date, Math, JSON, Promise });
+    URL, setTimeout, clearTimeout, Date, Math, JSON, Promise });
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8'), ctx, { filename: 'background.js' });
   const h = {
     ctx, chrome, log: sandboxLog, store,

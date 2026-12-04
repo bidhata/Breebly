@@ -198,3 +198,50 @@ func TestServerUnknownAction(t *testing.T) {
 
 	_ = inWriter.Close()
 }
+
+type listRequestCounter struct {
+	JobHandler
+	calls int
+}
+
+func (h *listRequestCounter) HandleListJobs(context.Context, *protocol.ListJobsRequest, *protocol.Writer, *logging.Logger) error {
+	h.calls++
+	return nil
+}
+
+func TestMalformedActionFields(t *testing.T) {
+	// Isolate native tools and app data if dispatch regresses.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	for _, req := range []string{
+		`{"action":"hello","request_id":"r","extension":42}`,
+		`{"action":"pick_folder","request_id":"r","title":false}`,
+		`{"action":"list_jobs","request_id":"r","history_limit":"one"}`,
+		`{"action":"list_jobs","request_id":"r","include_history":123}`,
+	} {
+		var in, out bytes.Buffer
+		if err := protocol.NewWriter(&in, 0).WriteMessage([]byte(req)); err != nil {
+			t.Fatal(err)
+		}
+		h := new(listRequestCounter)
+		if err := NewServer(&in, &out, logging.NewLogger(io.Discard, logging.LevelDebug), h).Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if h.calls != 0 {
+			t.Errorf("%s: delegated malformed request", req)
+			continue
+		}
+		data, err := protocol.NewReader(&out, 0).ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event protocol.ProtocolErrorEvent
+		if err := json.Unmarshal(data, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Event != "protocol_error" || event.Code != protocol.ErrCodeInvalidRequest || event.RequestID != "r" || out.Len() != 0 {
+			t.Errorf("%s: got %s", req, data)
+		}
+	}
+}

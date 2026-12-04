@@ -85,7 +85,9 @@ func (s *Server) dispatch(ctx context.Context, raw []byte) error {
 	switch rawReq.Action {
 	case "hello":
 		var helloReq protocol.HelloRequest
-		_ = json.Unmarshal(raw, &helloReq)
+		if err := json.Unmarshal(raw, &helloReq); err != nil {
+			return s.sendEvent(protocol.NewProtocolError(rawReq.RequestID, protocol.ErrCodeInvalidRequest, "Invalid hello payload"))
+		}
 		s.logger.Info("server", "Extension handshake from %s %s (browser: %s)",
 			helloReq.Extension.Name, helloReq.Extension.Version, helloReq.Extension.Browser)
 
@@ -112,13 +114,13 @@ func (s *Server) dispatch(ctx context.Context, raw []byte) error {
 
 	case "pick_folder":
 		var pickReq protocol.PickFolderRequest
-		_ = json.Unmarshal(raw, &pickReq)
+		if err := json.Unmarshal(raw, &pickReq); err != nil {
+			return s.sendEvent(protocol.NewProtocolError(rawReq.RequestID, protocol.ErrCodeInvalidRequest, "Invalid pick_folder payload"))
+		}
 		return s.handlePickFolder(ctx, pickReq)
 
 	case "get_default_dirs":
-		var dirsReq protocol.GetDefaultDirsRequest
-		_ = json.Unmarshal(raw, &dirsReq)
-		return s.handleGetDefaultDirs(dirsReq)
+		return s.handleGetDefaultDirs(rawReq.RequestID)
 
 	case "start":
 		if s.jobHandler != nil {
@@ -144,7 +146,9 @@ func (s *Server) dispatch(ctx context.Context, raw []byte) error {
 	case "list_jobs":
 		if s.jobHandler != nil {
 			var listReq protocol.ListJobsRequest
-			_ = json.Unmarshal(raw, &listReq)
+			if err := json.Unmarshal(raw, &listReq); err != nil {
+				return s.sendEvent(protocol.NewProtocolError(rawReq.RequestID, protocol.ErrCodeInvalidRequest, "Invalid list_jobs payload"))
+			}
 			return s.jobHandler.HandleListJobs(ctx, &listReq, s.writer, s.logger)
 		}
 		return s.sendEvent(protocol.NewProtocolError(rawReq.RequestID, protocol.ErrCodeInternalError, "Job handler not configured"))
@@ -218,6 +222,8 @@ func (s *Server) handleOpenFolder(req protocol.OpenFolderRequest) error {
 		return s.sendOpenFolderResult(req.RequestID, false, absPath, fmt.Sprintf("Failed to launch file manager: %v", err))
 	}
 
+	// A successful Start needs a Wait to release process resources, even for a GUI launcher.
+	go cmd.Wait()
 	return s.sendOpenFolderResult(req.RequestID, true, absPath, "")
 }
 
@@ -268,11 +274,11 @@ func (s *Server) handlePickFolder(ctx context.Context, req protocol.PickFolderRe
 	return s.sendEvent(event)
 }
 
-func (s *Server) handleGetDefaultDirs(req protocol.GetDefaultDirsRequest) error {
+func (s *Server) handleGetDefaultDirs(requestID string) error {
 	dirs := GetStandardDirectories()
 	event := protocol.GetDefaultDirsResultEvent{
 		ProtocolVersion: protocol.CurrentProtocolVersion,
-		RequestID:       req.RequestID,
+		RequestID:       requestID,
 		Event:           "get_default_dirs_result",
 		OK:              true,
 		Directories:     dirs,

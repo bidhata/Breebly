@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -167,4 +169,166 @@ func TestRecoverOnlyAfterOwnerExits(t *testing.T) {
 	}
 	child.Wait()
 	check("interrupted")
+}
+
+// Recovery turns live entries into finished history. Apply the same cap and ordering as SaveJob.
+func TestRecoveryRetention(t *testing.T) {
+	for limit := 1; limit <= 4; limit++ {
+		s, _ := propStore(t, limit)
+		for i := range 8 {
+			state := "queued"
+			if i%2 == 0 {
+				state = "completed"
+			}
+			if err := s.SaveJob(&PersistedJob{JobID: strconv.Itoa(i), State: state}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		live := &PersistedJob{JobID: "owned", State: "downloading"}
+		if err := s.BeginJob(live); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			live.State = "completed"
+			if err := s.SaveJob(live); err != nil {
+				t.Error(err)
+			}
+		})
+		for range 2 {
+			jobs, err := s.RecoverInterrupted()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs) != 1+limit || jobs[0].JobID != "owned" || !jobs[0].Live() {
+				t.Fatalf("limit %d: recovered %d jobs", limit, len(jobs))
+			}
+			for i, job := range jobs[1:] {
+				if job.JobID != strconv.Itoa(7-i) || job.Live() {
+					t.Fatalf("limit %d, index %d: %+v", limit, i, job)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkRecoverFinishedHistory(b *testing.B) {
+	s, err := NewStateStore(b.TempDir(), 50)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := range 50 {
+		if err := s.SaveJob(&PersistedJob{JobID: strconv.Itoa(i), State: "completed", Title: "Example video", URL: "https://example.org/video"}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for b.Loop() {
+		if _, err := s.RecoverInterrupted(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestRecoverPreviouslyOverLimitHistory(t *testing.T) {
+	s, dir := propStore(t, 5)
+	for i := range 5 {
+		if err := s.SaveJob(&PersistedJob{JobID: strconv.Itoa(i), State: "interrupted"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := NewStateStore(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecoverInterrupted(); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := s.LoadAll()
+	if err != nil || len(jobs) != 2 || jobs[0].JobID != "4" || jobs[1].JobID != "3" {
+		t.Fatalf("retained jobs: %+v, err=%v", jobs, err)
+	}
+}
+
+func TestTerminalSaveSurvivesRetention(t *testing.T) {
+	for limit := 1; limit <= 4; limit++ {
+		for preceding := 0; preceding <= limit; preceding++ {
+			s, dir := propStore(t, limit)
+			var want []string
+			save := func(id, state string) {
+				t.Helper()
+				if err := s.SaveJob(&PersistedJob{JobID: id, State: state}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save("finishing", "downloading")
+			for i := range preceding {
+				id := strconv.Itoa(i)
+				save(id, "completed")
+				want = append([]string{id}, want...)
+			}
+			save("still-live", "merging")
+			save("finishing", "completed")
+			if preceding == limit {
+				want = want[:len(want)-1] // displace the lowest-priority finished row
+			}
+			want = append([]string{"still-live"}, want...)
+			want = append(want, "finishing")
+			observer, err := NewStateStore(dir, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs, err := observer.LoadAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, j := range jobs {
+				got = append(got, j.JobID)
+				if j.JobID == "finishing" && j.State != "completed" {
+					t.Fatalf("finishing state: %s", j.State)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("limit=%d preceding=%d: got %v, want %v", limit, preceding, got, want)
+			}
+		}
+	}
+}
+
+func TestTerminalGuardTimeoutReleasesLeaseWithoutUnlink(t *testing.T) {
+	owner, dir := propStore(t, 2)
+	observer, err := NewStateStore(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &PersistedJob{JobID: "reuse", State: "downloading"}
+	if err := owner.BeginJob(job); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := observer.lockFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishErr := owner.SaveJob(&PersistedJob{JobID: job.JobID, State: "completed"})
+	guard.Close()
+	if finishErr == nil {
+		t.Fatal("terminal save succeeded under another guard")
+	}
+	if _, err := os.Stat(owner.leasePath(job.JobID)); err != nil {
+		t.Fatalf("unguarded release removed lease path: %v", err)
+	}
+	if err := observer.BeginJob(job); err != nil {
+		t.Fatalf("new owner could not acquire abandoned lease: %v", err)
+	}
+	defer func() {
+		if err := observer.SaveJob(&PersistedJob{JobID: job.JobID, State: "completed"}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := owner.BeginJob(job); !errors.Is(err, ErrJobActive) {
+		t.Fatalf("duplicate owner after handoff: %v", err)
+	}
+	jobs, err := owner.RecoverInterrupted()
+	if err != nil || len(jobs) != 1 || jobs[0].State != "downloading" {
+		t.Fatalf("recovery while new owner active: %+v; %v", jobs, err)
+	}
 }

@@ -155,3 +155,41 @@ func TestConcurrentWrites(t *testing.T) {
 		t.Errorf("expected %d messages, read %d", expectedTotal, totalRead)
 	}
 }
+
+func BenchmarkReadProgressFrame(b *testing.B) {
+	var frame bytes.Buffer
+	if err := NewWriter(&frame, 0).WriteMessage([]byte(`{"event":"job_update","job_id":"example","percent":42}`)); err != nil {
+		b.Fatal(err)
+	}
+	var stream bytes.Reader
+	r := NewReader(&stream, 0)
+	for b.Loop() {
+		stream.Reset(frame.Bytes())
+		if _, err := r.ReadMessage(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+type partialFrameWriter struct {
+	n   int
+	err error
+}
+
+func (w partialFrameWriter) Write([]byte) (int, error) { return w.n, w.err }
+
+func TestWriteMessageReportsIncompleteFrames(t *testing.T) {
+	payload := []byte("progress")
+	for n := range 4 + len(payload) {
+		for _, cause := range []error{nil, io.ErrClosedPipe} {
+			w := NewWriter(partialFrameWriter{n, cause}, 0)
+			want := cause
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err := w.WriteMessage(payload); !errors.Is(err, want) {
+				t.Fatalf("accepted %d bytes, cause=%v: got %v, want %v", n, cause, err, want)
+			}
+		}
+	}
+}

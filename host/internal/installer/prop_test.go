@@ -589,6 +589,9 @@ func TestPropDiagnosticsCheckAllowedExtensionIDs(t *testing.T) {
 		{"only a foreign Chrome ID registered", []string{other}, DefaultFirefoxID, "", "", false},
 		{"asked-for Chrome ID is not registered", []string{DefaultChromeID}, DefaultFirefoxID, other, "", false},
 		{"asked-for ID given as a full origin", []string{DefaultChromeID}, DefaultFirefoxID, "chrome-extension://" + DefaultChromeID + "/", "", true},
+		{"all requested Chrome IDs present", []string{other, DefaultChromeID}, DefaultFirefoxID, other + " , ,chrome-extension://" + DefaultChromeID + "/", "", true},
+		{"one requested Chrome ID missing", []string{other}, DefaultFirefoxID, other + "," + DefaultChromeID, "", false},
+		{"empty list checks pinned ID", []string{other}, DefaultFirefoxID, " , , ", "", false},
 		{"foreign Firefox ID registered", []string{DefaultChromeID}, "someone@else", "", "", false},
 		{"asked-for Firefox ID is not registered", []string{DefaultChromeID}, DefaultFirefoxID, "", "other@x", false},
 	}

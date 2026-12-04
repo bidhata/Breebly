@@ -123,3 +123,52 @@ func TestPropLegacyStrandedWhenNewDirExists(t *testing.T) {
 		t.Fatalf("legacy state not reachable under %s: %v", d, err)
 	}
 }
+
+// Each direct child may exist in the old tree, the new tree, both, or neither.
+func TestPropMergeKeepsEveryNonconflictingEntry(t *testing.T) {
+	for oldMask := range 8 {
+		for newMask := range 8 {
+			cfg := t.TempDir()
+			oldDir, newDir := filepath.Join(cfg, legacyName), filepath.Join(cfg, Name)
+			for dir, mask := range map[string]int{oldDir: oldMask, newDir: newMask} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for i, name := range []string{"state", "logs", "engines"} {
+					if mask&(1<<i) != 0 {
+						if err := os.WriteFile(filepath.Join(dir, name), []byte(dir), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			for range 2 {
+				Dir(cfg)
+				for i, name := range []string{"state", "logs", "engines"} {
+					old, new := oldMask&(1<<i) != 0, newMask&(1<<i) != 0
+					check := func(dir, want string) {
+						t.Helper()
+						data, err := os.ReadFile(filepath.Join(dir, name))
+						if want == "" && os.IsNotExist(err) {
+							return
+						}
+						if err != nil || want == "" || string(data) != want {
+							t.Fatalf("old=%d new=%d %s/%s: got %q, %v; want %q", oldMask, newMask, dir, name, data, err, want)
+						}
+					}
+					oldWant, newWant := "", ""
+					if old && new {
+						oldWant = oldDir
+					}
+					if new {
+						newWant = newDir
+					} else if old {
+						newWant = oldDir
+					}
+					check(oldDir, oldWant)
+					check(newDir, newWant)
+				}
+			}
+		}
+	}
+}

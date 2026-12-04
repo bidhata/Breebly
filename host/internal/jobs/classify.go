@@ -12,7 +12,10 @@ import (
 type JobError struct {
 	Code    string
 	Message string
+	Cause   error
 }
+
+func (e *JobError) Unwrap() error { return e.Cause }
 
 func (e *JobError) Error() string { return e.Message }
 

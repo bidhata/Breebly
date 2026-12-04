@@ -2,10 +2,12 @@ package jobs
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -192,6 +194,30 @@ const (
 	processKillGrace = 2 * time.Second
 )
 
+// outputScanner discards a line that fills the scanner buffer. Keep consuming
+// its fragments up to the newline so a verbose child can never block on that pipe.
+func outputScanner(pipe io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(pipe)
+	scanner.Buffer(make([]byte, 64*1024), maxOutputLine)
+	skipping := false
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if skipping {
+			if end := bytes.IndexByte(data, '\n'); end >= 0 {
+				skipping = false
+				return end + 1, nil, nil
+			}
+			return len(data), nil, nil
+		}
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if advance == 0 && len(data) >= maxOutputLine {
+			skipping = true
+			return len(data), nil, nil
+		}
+		return advance, token, err
+	})
+	return scanner
+}
+
 // ExecuteJob runs a single download job with process supervision.
 func ExecuteJob(
 	ctx context.Context,
@@ -201,8 +227,29 @@ func ExecuteJob(
 	writer *protocol.Writer,
 	logger *logging.Logger,
 ) error {
-	logger.Info("runner", "Starting job %s for URL: %s", spec.JobID, spec.URL)
+	complete, failure := runJob(ctx, ytdlpPath, ffmpegPath, spec, writer, logger)
+	// Direct callers historically receive a display fallback if the tool prints no filename.
+	if complete != nil && complete.Filename == "" {
+		filename := "downloaded_video.mp4"
+		if spec.Format == "mp3" {
+			filename = "downloaded_audio.mp3"
+		}
+		event := protocol.NewJobComplete(spec.JobID, complete.OutputDir, filename, nil)
+		complete = &event
+	}
+	publishOutcome(writer, spec.JobID, complete, failure)
+	if failure != nil {
+		if failure.Code == protocol.ErrCodeCancelled {
+			return context.Canceled
+		}
+		return failure
+	}
+	return nil
+}
 
+// runJob streams progress. Its caller owns the single terminal event.
+func runJob(ctx context.Context, ytdlpPath, ffmpegPath string, spec *protocol.CanonicalJobSpec, writer *protocol.Writer, logger *logging.Logger) (*protocol.JobCompleteEvent, *JobError) {
+	logger.Info("runner", "Starting job %s for URL: %s", spec.JobID, spec.URL)
 	// Ensure output directory exists
 	targetDir := spec.OutputDir
 	if targetDir == "" {
@@ -214,12 +261,10 @@ func ExecuteJob(
 	}
 	absTargetDir, err := filepath.Abs(targetDir)
 	if err != nil {
-		emitJobError(writer, spec.JobID, protocol.ErrCodeOutputDirError, fmt.Sprintf("Invalid output dir: %v", err))
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeOutputDirError, Message: fmt.Sprintf("Invalid output dir: %v", err), Cause: err}
 	}
 	if err := os.MkdirAll(absTargetDir, 0755); err != nil {
-		emitJobError(writer, spec.JobID, protocol.ErrCodeOutputDirError, fmt.Sprintf("Cannot create output dir: %v", err))
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeOutputDirError, Message: fmt.Sprintf("Cannot create output dir: %v", err), Cause: err}
 	}
 
 	// Cookie handling with guaranteed cleanup
@@ -231,8 +276,7 @@ func ExecuteJob(
 			// The user asked for their sign-in to be used. Running anonymously instead would quietly
 			// produce a different result (a login page, or a wrong-quality file), so stop and say why.
 			logger.Error("runner", "Failed to create temp cookie file: %v", err)
-			emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Could not prepare your sign-in for this download, so it was not started.")
-			return err
+			return nil, &JobError{Code: protocol.ErrCodeInternalError, Message: "Could not prepare your sign-in for this download, so it was not started.", Cause: err}
 		} else {
 			cookieFile = fPath
 			defer cleanup()
@@ -246,8 +290,7 @@ func ExecuteJob(
 
 	args, err := BuildArgs(spec, ffmpegDir, cookieFile)
 	if err != nil {
-		emitJobError(writer, spec.JobID, protocol.ErrCodeInvalidFlags, err.Error())
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeInvalidFlags, Message: err.Error(), Cause: err}
 	}
 
 	// Execute yt-dlp strictly via exec.CommandContext — NEVER a shell!
@@ -256,23 +299,19 @@ func ExecuteJob(
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
-		emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Failed to create stdout pipe")
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeInternalError, Message: "Failed to create stdout pipe", Cause: err}
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
-		emitJobError(writer, spec.JobID, protocol.ErrCodeInternalError, "Failed to create stderr pipe")
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeInternalError, Message: "Failed to create stderr pipe", Cause: err}
 	}
 
 	if err := cmd.Start(); err != nil {
 		if ctx.Err() != nil {
 			// Cancelled before yt-dlp even started: report it as a cancellation, as the manager records it.
-			emitJobError(writer, spec.JobID, protocol.ErrCodeCancelled, "Download cancelled")
-			return context.Canceled
+			return nil, &JobError{Code: protocol.ErrCodeCancelled, Message: "Download cancelled", Cause: context.Canceled}
 		}
-		emitJobError(writer, spec.JobID, protocol.ErrCodeYtdlpError, fmt.Sprintf("Failed to start yt-dlp: %v", err))
-		return err
+		return nil, &JobError{Code: protocol.ErrCodeYtdlpError, Message: fmt.Sprintf("Failed to start yt-dlp: %v", err), Cause: err}
 	}
 
 	// After a cancel, yt-dlp is killed but a child it started (ffmpeg) can keep the pipes open and leave the
@@ -286,6 +325,7 @@ func ExecuteJob(
 	defer stopPipeReaper()
 
 	var detectedFilename string
+	detectedDir := absTargetDir
 	var lastSpeed string
 	var lastETA string
 	var lastItemIndex *int
@@ -294,21 +334,17 @@ func ExecuteJob(
 	// Read stderr in background to avoid pipe deadlocks and log diagnostics
 	var stderrLines []string
 	var stderrDone sync.WaitGroup
-	stderrDone.Add(1)
-	go func() {
-		defer stderrDone.Done()
-		scanner := bufio.NewScanner(stderrPipe)
-		scanner.Buffer(make([]byte, 0, 64*1024), maxOutputLine)
+	stderrDone.Go(func() {
+		scanner := outputScanner(stderrPipe)
 		for scanner.Scan() {
 			line := scanner.Text()
 			stderrLines = append(stderrLines, line)
 			logger.Warn("yt-dlp-stderr", "[%s] %s", spec.JobID, line)
 		}
-	}()
+	})
 
 	// Read stdout line by line for progress
-	scanner := bufio.NewScanner(stdoutPipe)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxOutputLine)
+	scanner := outputScanner(stdoutPipe)
 	lastProgressEmit := time.Now()
 
 	for scanner.Scan() {
@@ -316,7 +352,11 @@ func ExecuteJob(
 		prog := ParseProgressLine(line)
 
 		if prog.HasFilename && prog.Filename != "" {
-			detectedFilename = filepath.Base(prog.Filename)
+			output := prog.Filename
+			if !filepath.IsAbs(output) {
+				output = filepath.Join(absTargetDir, output)
+			}
+			detectedFilename, detectedDir = filepath.Base(output), filepath.Dir(output)
 		}
 
 		if prog.HasPlaylistItem {
@@ -350,8 +390,7 @@ func ExecuteJob(
 	// Check if cancelled
 	if ctx.Err() != nil || errors.Is(waitErr, context.Canceled) {
 		logger.Info("runner", "Job %s cancelled by user", spec.JobID)
-		emitJobError(writer, spec.JobID, protocol.ErrCodeCancelled, "Download cancelled")
-		return context.Canceled
+		return nil, &JobError{Code: protocol.ErrCodeCancelled, Message: "Download cancelled", Cause: context.Canceled}
 	}
 
 	if waitErr != nil {
@@ -361,24 +400,22 @@ func ExecuteJob(
 		}
 		code, friendly := ClassifyFailure(errMsg)
 		logger.Error("runner", "Job %s exited with error: %v (code: %s, details: %s)", spec.JobID, waitErr, code, errMsg)
-		emitJobError(writer, spec.JobID, code, friendly)
-		return &JobError{Code: code, Message: friendly}
+		return nil, &JobError{Code: code, Message: friendly, Cause: waitErr}
 	}
 
 	// Download succeeded!
-	if detectedFilename == "" {
-		detectedFilename = "downloaded_video.mp4"
-		if spec.Format == "mp3" {
-			detectedFilename = "downloaded_audio.mp3"
-		}
-	}
-
-	completeEvent := protocol.NewJobComplete(spec.JobID, absTargetDir, detectedFilename, nil)
-	payload, _ := protocol.MarshalEvent(completeEvent)
-	_ = writer.WriteMessage(payload)
-
+	complete := protocol.NewJobComplete(spec.JobID, detectedDir, detectedFilename, nil)
 	logger.Info("runner", "Job %s successfully completed: %s", spec.JobID, detectedFilename)
-	return nil
+	return &complete, nil
+}
+
+func publishOutcome(writer *protocol.Writer, jobID string, complete *protocol.JobCompleteEvent, failure *JobError) {
+	if failure != nil {
+		emitJobError(writer, jobID, failure.Code, failure.Message)
+		return
+	}
+	payload, _ := protocol.MarshalEvent(complete)
+	_ = writer.WriteMessage(payload)
 }
 
 func emitJobProgress(writer *protocol.Writer, jobID, status string, percent float64, speed, eta string, itemIdx, itemTot *int) {

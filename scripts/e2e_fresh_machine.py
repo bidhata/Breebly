@@ -8,10 +8,9 @@ middle of the install must be answered immediately, and a `cancel` for a job sti
 
 Usage: python3 scripts/e2e_fresh_machine.py [--binary bin/breebly-companion]      (Linux; needs network, tar and xz)
 """
-import argparse, hashlib, importlib.util, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile, time
 
-spec = importlib.util.spec_from_file_location("e2e", os.path.join(os.path.dirname(os.path.abspath(__file__)), "e2e_login_gated.py"))
-e2e = importlib.util.module_from_spec(spec); spec.loader.exec_module(e2e)
+import e2e_login_gated as e2e
 
 fails = 0
 def check(name, ok, detail=""):
@@ -34,27 +33,10 @@ def main():
     # A PATH with only tar and xz: no yt-dlp, no ffmpeg, no node.
     bare = os.path.join(work, "bare-path"); os.makedirs(bare)
     for tool in ("tar", "xz"): os.symlink(shutil.which(tool), os.path.join(bare, tool))
-    env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"), XDG_DATA_HOME=os.path.join(home, ".local/share"), PATH=bare)
     binpath = os.path.abspath(a.binary)
-
-    import threading, queue, struct
-    proc = subprocess.Popen([binpath, e2e.EXT_ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-    events = []
-    def reader():
-        while True:
-            h = proc.stdout.read(4)
-            if len(h) < 4: return
-            events.append((time.time(), json.loads(proc.stdout.read(struct.unpack("<I", h)[0]))))
-    threading.Thread(target=reader, daemon=True).start()
-    def send(obj):
-        raw = json.dumps(dict(obj, protocol_version=1)).encode(); proc.stdin.write(struct.pack("<I", len(raw)) + raw); proc.stdin.flush()
-    def wait(pred, timeout):
-        end = time.time() + timeout
-        while time.time() < end:
-            for t, ev in list(events):
-                if pred(ev): return t, ev
-            time.sleep(0.01)
-        return None, None
+    job_temp = os.path.join(work, "job-temp"); os.mkdir(job_temp)
+    host = e2e.Host(binpath, home, PATH=bare, TMPDIR=job_temp)
+    send, wait = host.send, host.wait_timed
 
     print(f"fresh HOME {home}\n  bare PATH {os.listdir(bare)}")
     send({"request_id": "h0", "action": "hello", "extension": {"name": "e2e", "version": "1", "browser": "chrome"}})
@@ -65,17 +47,17 @@ def main():
     # job 1 will be cancelled while the install runs; job 2 must complete.
     out1, out2 = os.path.join(work, "o1"), os.path.join(work, "o2")
     send({"action": "start", "request_id": "s1", "job_id": "cancelme", "url": site.url("/public/clip.mp4"), "format": "mp4", "quality": "best", "output_dir": out1})
-    t_start = time.time()
+    t_start = time.monotonic()
     send({"action": "start", "request_id": "s2", "job_id": "real", "url": site.url("/public/clip.mp4"), "format": "mp4", "quality": "best", "output_dir": out2})
 
     t_prog, prog = wait(lambda e: e.get("event") == "bootstrap_progress", 60)
     check("install progress is reported to the browser while it runs", prog is not None, (prog or {}).get("component", ""))
 
     # the message loop must be free during the install
-    t0 = time.time(); send({"request_id": "h1", "action": "hello", "extension": {"name": "e2e", "version": "1", "browser": "chrome"}})
+    t0 = time.monotonic(); send({"request_id": "h1", "action": "hello", "extension": {"name": "e2e", "version": "1", "browser": "chrome"}})
     t_h, _ = wait(lambda e: e.get("request_id") == "h1", 20)
     check("hello is answered immediately in the middle of the install", t_h is not None and (t_h - t0) < 1.0, f"{(t_h - t0) * 1000:.0f} ms" if t_h else "no answer")
-    check("the install was still running when hello was answered", not any(e.get("job_id") == "real" and e.get("event") in ("job_complete", "complete") for _, e in events))
+    check("the install was still running when hello was answered", not any(e.get("job_id") == "real" and e.get("event") in ("job_complete", "complete") for e in host.all))
 
     send({"action": "cancel", "job_id": "cancelme"})
     t_c, canc = wait(lambda e: e.get("job_id") == "cancelme" and e.get("event") in ("job_error", "error", "job_complete", "complete"), 20)
@@ -102,15 +84,13 @@ def main():
     check("engine versions were cached for the next start", os.path.exists(vcache))
 
     # second start: everything is installed, the handshake knows the versions, and a job starts without any download
-    proc.stdin.close(); proc.wait(timeout=15)
-    proc2 = subprocess.Popen([binpath, e2e.EXT_ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-    raw = json.dumps({"protocol_version": 1, "request_id": "h2", "action": "hello", "extension": {"name": "e2e", "version": "1", "browser": "chrome"}}).encode()
-    t1 = time.time(); proc2.stdin.write(struct.pack("<I", len(raw)) + raw); proc2.stdin.flush()
-    n = struct.unpack("<I", proc2.stdout.read(4))[0]; h2 = json.loads(proc2.stdout.read(n)); dt = time.time() - t1
+    host.close()
+    host2 = e2e.Host(binpath, home, PATH=bare, TMPDIR=job_temp)
+    t1 = time.monotonic(); h2 = host2.hello() or {}; dt = time.monotonic() - t1
     eng2 = h2.get("engine", {})
     check("second start: hello reports both tools with versions", eng2.get("ytdlp", {}).get("version") and eng2.get("ffmpeg", {}).get("version"), json.dumps({k: v.get("version") for k, v in eng2.items()}))
     check("second start: hello answers in well under 100 ms (version cache)", dt < 0.1, f"{dt * 1000:.1f} ms")
-    proc2.stdin.close(); proc2.wait(timeout=15)
+    host2.close()
 
     print(f"\n{'ALL PASSED' if not fails else str(fails) + ' FAILED'}. Workdir: {work}")
     if not fails: shutil.rmtree(work, ignore_errors=True)

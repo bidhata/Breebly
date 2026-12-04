@@ -155,6 +155,7 @@ func TestPropVersionCacheFailuresAndCorruption(t *testing.T) {
 
 func FuzzPropVersionCacheFile(f *testing.F) {
 	f.Add([]byte(`{}`))
+	f.Add([]byte(`null`))
 	f.Add([]byte(`{"/x":{"size":1,"mod_ns":2,"version":"evil"}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if runtime.GOOS == "windows" {

@@ -82,7 +82,7 @@ func TestStartDoesNotBlockWhileEnginesInstall(t *testing.T) {
 		t.Errorf("accepted=%v bootstrap_progress=%v", sawAccepted, sawBootstrap)
 	}
 	r.m.mu.Lock()
-	running := r.m.runningCount
+	running := len(r.m.activeCancels)
 	r.m.mu.Unlock()
 	if running != 0 {
 		t.Errorf("a job ran before the engines were installed")
@@ -98,17 +98,19 @@ func TestCancelWhileEnginesInstallNeverStartsTheJob(t *testing.T) {
 	r := newAsyncRig(t, true)
 	r.start(t, "a", "http://h/a-ok-100")
 	<-r.started
-	if err := r.m.HandleCancel(context.Background(), "a", r.w, propLogger()); err != nil {
-		t.Fatal(err)
+	for range 4 {
+		if err := r.m.HandleCancel(context.Background(), "a", r.w, propLogger()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	close(r.release)
-	time.Sleep(300 * time.Millisecond) // give a wrongly started job time to show itself
+	r.waitIdle(t)
 	got := r.terminalFor(t, "a")
 	if len(got) != 1 || got[0]["state"] != "cancelled" {
 		t.Fatalf("want exactly one cancelled event, got %v", got)
 	}
 	r.m.mu.Lock()
-	running, queued, pending := r.m.runningCount, len(r.m.queue), len(r.m.pending)
+	running, queued, pending := len(r.m.activeCancels), len(r.m.queue), len(r.m.pending)
 	r.m.mu.Unlock()
 	if running != 0 || queued != 0 || pending != 0 {
 		t.Errorf("leftovers after cancel: running=%d queued=%d pending=%d", running, queued, pending)
@@ -181,5 +183,24 @@ func TestEngineInstallFailureIsReportedWithItsCode(t *testing.T) {
 				t.Errorf("job left in pending")
 			}
 		})
+	}
+}
+
+func TestQueuedJobKeepsStartWriter(t *testing.T) {
+	for _, raise := range []bool{false, true} {
+		p := propNewMgr(t, false)
+		p.start(t, "first", "http://h/first-ok-300")
+		second := &propBuf{}
+		if err := p.m.HandleStart(t.Context(), &protocol.StartRequest{JobID: "second", URL: "http://h/second-ok-010", OutputDir: p.dir}, protocol.NewWriter(second, 0), propLogger()); err != nil {
+			t.Fatal(err)
+		}
+		if raise {
+			p.setConc(t, 2)
+		}
+		p.waitIdle(t)
+		events := propEvents(t, second)
+		if last := events[len(events)-1]; last["event"] != "job_complete" || last["job_id"] != "second" {
+			t.Errorf("raise=%t: second writer received %v", raise, events)
+		}
 	}
 }

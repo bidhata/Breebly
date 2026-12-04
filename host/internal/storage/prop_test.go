@@ -204,20 +204,12 @@ func TestPropOnDiskShape(t *testing.T) {
 }
 
 // S5 FuzzPropStoreCorruptFile: for ANY bytes in jobs.json, LoadAll/Recover/SaveJob never panic or error, and a SaveJob afterwards
-// always leaves a valid file whose first record is the saved job. Inputs containing a JSON null element are excluded (known bug STORE-1).
+// leaves the saved live job and at most ten finished records.
 func FuzzPropStoreCorruptFile(f *testing.F) {
-	for _, s := range []string{"", "null", "{}", "[]", "[{}]", `[{"job_id":"a","state":"queued"}]`, "\x00\xff", "[", `[{"job_id":1}]`} {
+	for _, s := range []string{"", "null", "{}", "[]", "[{}]", "[null,{}]", "[{}, {}, {}, {}, {}, {}, {}, {}, {}, {}]", `[{"job_id":"a","state":"queued"}]`, "\x00\xff", "[", `[{"job_id":1}]`} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var raw []json.RawMessage
-		if json.Unmarshal(data, &raw) == nil {
-			for _, e := range raw {
-				if strings.TrimSpace(string(e)) == "null" {
-					return
-				}
-			}
-		}
 		s, dir := propStore(t, 10)
 		if err := os.WriteFile(filepath.Join(dir, "jobs.json"), data, 0o600); err != nil {
 			t.Fatal(err)
@@ -232,15 +224,19 @@ func FuzzPropStoreCorruptFile(f *testing.F) {
 			t.Fatalf("SaveJob error: %v", err)
 		}
 		got, err := s.LoadAll()
-		if err != nil || len(got) == 0 || len(got) > 10 {
+		if err != nil || len(got) == 0 {
 			t.Fatalf("after save: err=%v len=%d", err, len(got))
 		}
+		finished := 0
 		found := false
 		for _, g := range got {
+			if !g.Live() {
+				finished++
+			}
 			found = found || g.JobID == "new"
 		}
-		if !found {
-			t.Fatal("saved job missing")
+		if !found || finished > 10 {
+			t.Fatalf("found saved job=%t, retained %d finished jobs", found, finished)
 		}
 	})
 }

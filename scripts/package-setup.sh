@@ -2,7 +2,7 @@
 # Assemble one downloadable folder per desktop architecture from the existing release artifacts.
 set -eu
 dist=$(cd "${1:-dist}" && pwd)
-work=$(mktemp -d)
+work=$(mktemp -d "$dist/.setup-XXXXXX")
 trap 'rm -rf "$work"' EXIT
 for platform in windows-amd64 macos-amd64 macos-arm64 linux-amd64 linux-arm64; do
     folder="$work/Breebly-$platform"

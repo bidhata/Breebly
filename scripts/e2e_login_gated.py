@@ -107,14 +107,21 @@ def cookie_file(token, port):
 
 # ---------------------------------------------------------------- companion driver
 class Host:
-    def __init__(self, binary, home):
+    def __init__(self, binary, home, **overrides):
         env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
                    XDG_DATA_HOME=os.path.join(home, ".local/share"))
+        env.update(overrides)
         self.p = subprocess.Popen([binary, EXT_ORIGIN], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-        self.all = []   # every event received, in order; waits search this, nothing is ever dropped
+        self.events = []  # preserve events received before a waiter starts
+        self.changed = threading.Condition()
+        self.closed = False
         threading.Thread(target=self._read, daemon=True).start()
-        self.n = 0
+
+    @property
+    def all(self):
+        with self.changed:
+            return [event for _, event in self.events]
 
     def _read(self):
         try:
@@ -122,8 +129,14 @@ class Host:
                 h = self.p.stdout.read(4)
                 if len(h) < 4: return
                 body = self.p.stdout.read(struct.unpack("<I", h)[0])
-                self.all.append(json.loads(body))
-        except Exception: pass
+                event = json.loads(body)
+                with self.changed:
+                    self.events.append((time.monotonic(), event))
+                    self.changed.notify_all()
+        finally:
+            with self.changed:
+                self.closed = True
+                self.changed.notify_all()
 
     def send(self, obj):
         raw = json.dumps(dict(obj, protocol_version=1)).encode()
@@ -135,12 +148,22 @@ class Host:
         return self.wait(lambda e: e.get("event") == "hello_result", 30)
 
     def wait(self, pred, timeout):
-        end = time.time() + timeout
-        while time.time() < end:
-            for ev in list(self.all):
-                if pred(ev): return ev
-            time.sleep(0.05)
-        return None
+        return self.wait_timed(pred, timeout)[1]
+
+    def wait_timed(self, pred, timeout):
+        deadline = time.monotonic() + timeout
+        index = 0
+        with self.changed:
+            while True:
+                while index < len(self.events):
+                    stamp, event = self.events[index]
+                    index += 1
+                    if pred(event):
+                        return stamp, event
+                remaining = deadline - time.monotonic()
+                if self.closed or remaining <= 0:
+                    return None, None
+                self.changed.wait(remaining)
 
     def start(self, job_id, url, outdir, cookies=None, fmt="mp4", extra=None):
         req = {"action": "start", "request_id": job_id, "job_id": job_id, "url": url,
@@ -160,7 +183,9 @@ class Host:
 
     def close(self):
         try: self.p.stdin.close(); self.p.wait(timeout=10)
-        except Exception: self.p.kill()
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
 
 # ---------------------------------------------------------------- test plumbing
 class Report:
@@ -172,7 +197,7 @@ class Report:
 
 def files_in(d): return [f for f in glob.glob(os.path.join(d, "**", "*"), recursive=True) if os.path.isfile(f)]
 def media_files(d): return [f for f in files_in(d) if f.endswith((".mp4", ".mkv", ".webm", ".mp3"))]
-def leftover_cookie_files(): return glob.glob(os.path.join(tempfile.gettempdir(), "ytdlp-cookies-*.txt"))
+def leftover_cookie_files(directory): return glob.glob(os.path.join(directory, "ytdlp-cookies-*.txt"))
 
 def main():
     ap = argparse.ArgumentParser()
@@ -182,6 +207,7 @@ def main():
     a = ap.parse_args()
     if not shutil.which("ffmpeg"): sys.exit("ffmpeg is required to build the test clip")
     work = tempfile.mkdtemp(prefix="breebly-e2e-")
+    job_temp = os.path.join(work, "job-temp"); os.mkdir(job_temp)
     home = a.home or os.path.join(work, "home"); os.makedirs(home, exist_ok=True)
     clip = os.path.join(work, "clip.mp4")
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=8:size=640x360:rate=25",
@@ -190,7 +216,7 @@ def main():
     # Make the slow clip big enough to cancel mid-way: same file, throttled by the server.
     site = Site(clip)
     print(f"clip: {len(site.clip)//1024} KiB sha256={site.sha[:12]}…  site: {site.url('')}")
-    host = Host(os.path.abspath(a.binary), home)
+    host = Host(os.path.abspath(a.binary), home, TMPDIR=job_temp, TMP=job_temp, TEMP=job_temp)
     hello = host.hello()
     if not hello: sys.exit("no hello_result from companion")
     print("companion:", hello.get("host_version"), "engine:", json.dumps(hello.get("engine"))[:120])
@@ -270,7 +296,7 @@ def main():
         host.send({"action": "set_concurrency", "limit": 1})
 
         time.sleep(1.0)
-        rep.check(r, "no temp cookie files left behind", not leftover_cookie_files(), str(leftover_cookie_files()))
+        rep.check(r, "no temp cookie files left behind", not leftover_cookie_files(job_temp), str(leftover_cookie_files(job_temp)))
 
     # ---- global checks
     print("\n=== global checks ===")

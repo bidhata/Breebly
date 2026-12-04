@@ -34,6 +34,7 @@ jobs:
           node-version: '24'
       - run: node scripts/test_extension_cookies.js
       - run: node --test scripts/prop/*.test.js
+      - run: python3 scripts/test_package_extension.py
       - run: make package-extension
 
   windows-setup:

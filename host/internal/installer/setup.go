@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // StableInstallDir returns the per-user folder where the companion lives after setup.
@@ -45,7 +44,15 @@ func CopyToStableDir(src, dir string) (string, error) {
 		return "", err
 	}
 	dest := filepath.Join(dir, filepath.Base(absSrc))
-	if sameFile(absSrc, dest) {
+	srcInfo, err := os.Stat(absSrc)
+	if err != nil {
+		return "", err
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("source %q is not a regular file", absSrc)
+	}
+	// Case sensitivity can vary by volume or directory, including on macOS and Windows.
+	if destInfo, err := os.Stat(dest); err == nil && os.SameFile(srcInfo, destInfo) {
 		return dest, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -81,20 +88,6 @@ func CopyToStableDir(src, dir string) (string, error) {
 		return "", fmt.Errorf("could not replace %q (is Breebly running?): %w", dest, err)
 	}
 	return dest, nil
-}
-
-func sameFile(a, b string) bool {
-	// Windows and macOS file systems ignore case by default; on Linux "/x/App" and "/x/app" are different folders.
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		if strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
-			return true
-		}
-	} else if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	ai, errA := os.Stat(a)
-	bi, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
 // SetupResult describes what Setup did, for showing to the user.

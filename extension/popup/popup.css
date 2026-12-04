@@ -306,7 +306,6 @@ body {
 /* Buttons */
 .btn {
   display: inline-flex;
-  border-radius: var(--radius-pill);
   align-items: center;
   justify-content: center;
   padding: 10px 18px;

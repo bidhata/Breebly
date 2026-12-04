@@ -308,3 +308,29 @@ func TestPropRotationKeepsOnlyOneBackup(t *testing.T) {
 		t.Fatal("expected oldest line to be discarded")
 	}
 }
+
+// Each field can be plain text, or need one or several redaction passes.
+// Compare exact record contents (apart from the timestamp) through the public logger.
+func TestPropLoggerRedactionComposition(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"jobs", "jobs"},
+		{"stage\r\ncomplete", `stage\r\ncomplete`},
+		{"BEARER fixture", "BEARER [REDACTED]"},
+		{"Authorization=basic fixture", "Authorization=[REDACTED] [REDACTED]"},
+		{`{"to-K_en":"fixture"}`, `{"to-K_en": "[REDACTED]"}`},
+		{"Cookie: x=y\nnext", `Cookie: [REDACTED]\nnext`},
+		{"https://user:fixture@host/?tag=z&to_k-en=x=y", "https://user:[REDACTED]@host/?tag=z&to_k-en=[REDACTED]"},
+		{"h\tTRUE\t/\tTRUE\t0\tname\tx", "h\tTRUE\t/\tTRUE\t0\tname\t[REDACTED_COOKIE_VALUE]"},
+	}
+	for _, component := range cases {
+		for _, message := range cases {
+			var out bytes.Buffer
+			NewLogger(&out, LevelInfo).Info(component.raw, "%s", message.raw)
+			_, body, ok := strings.Cut(out.String(), "] ")
+			want := "[INFO] [" + component.want + "] " + message.want + "\n"
+			if !ok || body != want {
+				t.Fatalf("component %q, message %q: got %q, want %q", component.raw, message.raw, body, want)
+			}
+		}
+	}
+}

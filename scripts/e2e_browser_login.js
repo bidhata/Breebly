@@ -27,7 +27,7 @@ const PINNED_ID = 'fcikncpehfdjglfmemalmcggpdehlfej';
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : d; };
 const CYCLES = parseInt(opt('cycles', '3'), 10);
-const HOME = path.resolve(opt('home', fs.mkdtempSync(path.join(os.tmpdir(), 'breebly-e2e-home-'))));
+const requestedHome = opt('home', '');
 const SHOTS = opt('shots', '');
 const BINARY = path.resolve(opt('binary', path.join(ROOT, 'bin', 'breebly-companion')));
 
@@ -93,7 +93,10 @@ function startSite(clip, segments) {
 (async () => {
   if (!fs.existsSync(BINARY)) { console.error(`companion not built: ${BINARY} (go build -o bin/breebly-companion ./host/cmd/breebly-companion)`); process.exit(2); }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'breebly-browser-e2e-'));
+  const HOME = requestedHome ? path.resolve(requestedHome) : path.join(work, 'home');
   fs.mkdirSync(HOME, { recursive: true });
+  const jobTemp = path.join(work, 'job-temp');
+  fs.mkdirSync(jobTemp);
   const clipPath = path.join(work, 'clip.mp4');
   execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=6:size=640x360:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', clipPath]);
@@ -115,7 +118,7 @@ function startSite(clip, segments) {
   const ctx = await PW.chromium.launchPersistentContext(profile, {
     headless: false, viewport: { width: 380, height: 700 },
     args: ['--headless=new', '--no-sandbox', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-    env: { ...process.env, HOME, XDG_CONFIG_HOME: path.join(HOME, '.config'), XDG_DATA_HOME: path.join(HOME, '.local/share') },
+    env: { ...process.env, HOME, TMPDIR: jobTemp, XDG_CONFIG_HOME: path.join(HOME, '.config'), XDG_DATA_HOME: path.join(HOME, '.local/share') },
   });
   const pageErrors = [];
   try {
@@ -254,7 +257,7 @@ function startSite(clip, segments) {
     (function walk(d) { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name);
       if (f.isDirectory()) walk(p); else if (fs.statSync(p).size < 5e6 && !/yt-dlp|ffmpeg|ffprobe/.test(f.name)) { const t = fs.readFileSync(p, 'latin1'); for (const tok of site.issued) if (t.includes(tok)) leaks.push(path.relative(HOME, p)); } } })(HOME);
     check('no session token in any file the companion wrote (logs, state)', !leaks.length, leaks.join(', '));
-    const tmpLeft = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('ytdlp-cookies-'));
+    const tmpLeft = fs.readdirSync(jobTemp).filter((f) => f.startsWith('ytdlp-cookies-'));
     check('no temp cookie files left behind', !tmpLeft.length, tmpLeft.join(', '));
     check('popup had no uncaught JavaScript errors', !pageErrors.length, pageErrors.join(' | ').slice(0, 200));
   } catch (e) {

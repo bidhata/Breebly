@@ -583,7 +583,7 @@ func (p *propMgr) setConc(t *testing.T, n int) {
 func (p *propMgr) idle() bool {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
-	return p.m.runningCount == 0 && len(p.m.queue) == 0 && len(p.m.activeCancels) == 0 && len(p.m.pending) == 0
+	return len(p.m.queue) == 0 && len(p.m.activeCancels) == 0 && len(p.m.pending) == 0
 }
 
 func (p *propMgr) waitIdle(t *testing.T) {
@@ -591,11 +591,10 @@ func (p *propMgr) waitIdle(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for !p.idle() {
 		if time.Now().After(deadline) {
-			t.Fatalf("manager never became idle (running=%d queue=%d)", p.m.runningCount, len(p.m.queue))
+			t.Fatal("manager never became idle")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	time.Sleep(20 * time.Millisecond) // let the final persist run (it happens after the deferred dispatch)
 }
 
 // sampler checks manager-internal invariants under the lock until stop is closed; returns violations.
@@ -607,13 +606,9 @@ func (p *propMgr) sample(stop <-chan struct{}, fixed int, viol chan<- string) {
 		default:
 		}
 		p.m.mu.Lock()
-		run, act, q, conc := p.m.runningCount, len(p.m.activeCancels), len(p.m.queue), p.m.concurrency
+		run, q, conc := len(p.m.activeCancels), len(p.m.queue), p.m.concurrency
 		p.m.mu.Unlock()
 		switch {
-		case run < 0:
-			viol <- fmt.Sprintf("runningCount negative: %d", run)
-		case run != act:
-			viol <- fmt.Sprintf("runningCount %d != len(activeCancels) %d", run, act)
 		case conc < 1 || conc > 3:
 			viol <- fmt.Sprintf("concurrency out of 1..3: %d", conc)
 		case fixed > 0 && run > fixed:
@@ -657,7 +652,7 @@ func propScenario(t *testing.T, rng *rand.Rand, dynamic bool) {
 				victim := p.subm[rng.Intn(len(p.subm))]
 				p.m.mu.Lock()
 				for _, q := range p.m.queue {
-					if q.JobID == victim {
+					if q.spec.JobID == victim {
 						cancelledWhileQueued[victim] = true
 					}
 				}
@@ -733,13 +728,13 @@ func propScenario(t *testing.T, rng *rand.Rand, dynamic bool) {
 			}
 		}
 	}
-	// event/persist agreement (informational mismatch counter; see J-6 deterministic test)
+	// A cancel racing with completion must not change an outcome already sent to the browser.
 	for _, h := range p.m.history {
 		if evs := term[h.JobID]; len(evs) == 1 {
 			st, _ := evs[0]["state"].(string)
 			isDone := evs[0]["event"] == "job_complete"
 			if (isDone && h.State != "completed") || (!isDone && st != h.State) {
-				t.Logf("MISMATCH job %s: event=%v persisted=%s", h.JobID, evs[0], h.State)
+				t.Errorf("MISMATCH job %s: event=%v persisted=%s", h.JobID, evs[0], h.State)
 			}
 		}
 	}
@@ -796,20 +791,20 @@ func TestPropRaiseConcurrencyDispatches(t *testing.T) {
 		p.start(t, fmt.Sprintf("r%d", i), fmt.Sprintf("http://h/r%d-ok-300", i))
 	}
 	p.m.mu.Lock()
-	if p.m.runningCount != 1 || len(p.m.queue) != 3 {
-		t.Fatalf("running=%d queue=%d", p.m.runningCount, len(p.m.queue))
+	if len(p.m.activeCancels) != 1 || len(p.m.queue) != 3 {
+		t.Fatalf("running=%d queue=%d", len(p.m.activeCancels), len(p.m.queue))
 	}
 	p.m.mu.Unlock()
 	p.setConc(t, 3)
 	p.m.mu.Lock()
-	if p.m.runningCount != 3 || len(p.m.queue) != 1 {
-		t.Fatalf("after raise: running=%d queue=%d", p.m.runningCount, len(p.m.queue))
+	if len(p.m.activeCancels) != 3 || len(p.m.queue) != 1 {
+		t.Fatalf("after raise: running=%d queue=%d", len(p.m.activeCancels), len(p.m.queue))
 	}
 	p.m.mu.Unlock()
 	p.setConc(t, 1) // lowering: running stays 3 until they finish
 	p.m.mu.Lock()
-	if p.m.runningCount != 3 {
-		t.Fatalf("lowering killed jobs: running=%d", p.m.runningCount)
+	if len(p.m.activeCancels) != 3 {
+		t.Fatalf("lowering killed jobs: running=%d", len(p.m.activeCancels))
 	}
 	p.m.mu.Unlock()
 	p.waitIdle(t)
@@ -829,10 +824,10 @@ func TestPropDuplicateJobID(t *testing.T) {
 		t.Fatal("duplicate job id was accepted")
 	}
 	p.m.mu.Lock()
-	run, act := p.m.runningCount, len(p.m.activeCancels)
+	run := len(p.m.activeCancels)
 	p.m.mu.Unlock()
-	if run != 1 || act != 1 {
-		t.Errorf("a refused duplicate changed the books: runningCount=%d activeCancels=%d, want 1 and 1", run, act)
+	if run != 1 {
+		t.Errorf("a refused duplicate changed the books: running=%d, want 1", run)
 	}
 
 	// duplicate while the original waits in the queue
@@ -1038,6 +1033,31 @@ func TestPropLongStdoutLine(t *testing.T) {
 	err, evs := propExec(t, ctx, script, &protocol.CanonicalJobSpec{JobID: "l", URL: "https://h/x"})
 	if err != nil {
 		t.Fatalf("job did not complete: %v events=%d", err, len(evs))
+	}
+}
+
+// Both pipes must keep draining past an oversized record and preserve the next ordinary line.
+func TestExecuteJobSkipsOversizedOutputLine(t *testing.T) {
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			script := fmt.Sprintf("head -c %d /dev/zero; echo\necho '[download] Destination: done.mp4'\n", maxOutputLine+128*1024)
+			if stream == "stderr" {
+				script = fmt.Sprintf("head -c %d /dev/zero >&2; echo >&2\necho 'ERROR: Login required' >&2; exit 1\n", maxOutputLine+128*1024)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			err, events := propExec(t, ctx, script, &protocol.CanonicalJobSpec{JobID: "lines", URL: "https://h/test"})
+			if len(events) != 1 {
+				t.Fatalf("events: %v", events)
+			}
+			if stream == "stdout" {
+				if err != nil || events[0]["filename"] != "done.mp4" {
+					t.Fatalf("err=%v event=%v", err, events[0])
+				}
+			} else if err == nil || events[0]["code"] != protocol.ErrCodeAuthRequired {
+				t.Fatalf("err=%v event=%v", err, events[0])
+			}
+		})
 	}
 }
 

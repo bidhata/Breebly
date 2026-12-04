@@ -82,12 +82,16 @@ func GenerateChromeManifest(hostPath, chromeID string) ([]byte, error) {
 	return GenerateChromeManifestWithOrigins(hostPath, []string{chromeID})
 }
 
+func chromeExtensionID(origin string) string {
+	return strings.Trim(strings.TrimPrefix(strings.TrimSpace(origin), "chrome-extension://"), "/")
+}
+
 // GenerateChromeManifestWithOrigins creates the JSON bytes for Chrome with multiple allowed origins.
 func GenerateChromeManifestWithOrigins(hostPath string, origins []string) ([]byte, error) {
 	unique := make(map[string]bool)
 	var valid []string
 	for _, o := range origins {
-		id := strings.Trim(strings.TrimPrefix(strings.TrimSpace(o), "chrome-extension://"), "/")
+		id := chromeExtensionID(o)
 		// Only genuine Chrome extension IDs (32 letters a-p) may reach allowed_origins: a stray "*",
 		// a URL or a typo would otherwise be written into the manifest and survive every later install.
 		if !chromeIDPattern.MatchString(id) {
@@ -148,7 +152,7 @@ func Install(opts InstallOptions) error {
 	// Gather origins from options, existing manifest, and local browser installations
 	origins := []string{}
 	// ChromeID may hold several comma-separated IDs (for example a Web Store ID plus the pinned dev ID).
-	for _, id := range strings.Split(opts.ChromeID, ",") {
+	for id := range strings.SplitSeq(opts.ChromeID, ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			origins = append(origins, id)
 		}

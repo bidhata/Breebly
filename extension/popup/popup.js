@@ -69,6 +69,9 @@ const toast = document.getElementById('toast');
 let activeTabInfo = { url: '', title: '' };
 let detectedStreamsList = [];
 let currentTabId = null;
+let streamRevision;
+const activeProgress = new Map();
+let pendingQueueRead = null;
 let manualCookieContent = null;
 let hostCheckedOnce = false;
 let standardDirs = {
@@ -84,7 +87,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupPlaylistToggle();
   setupStorageListeners();
   await loadActiveTab();
-  await loadState();
+  api.runtime.onMessage.addListener(handleBackgroundMessage);
+  loadState();
 
   if (hostStatusBadge) {
     hostStatusBadge.style.cursor = 'pointer';
@@ -96,9 +100,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     getCompanionLink.href = COMPANION_DOWNLOAD_URL;
     getCompanionLink.classList.remove('hidden');
   }
-
-  // Listen for real-time background broadcasts
-  api.runtime.onMessage.addListener(handleBackgroundMessage);
 });
 
 // 1. Tabs Navigation
@@ -392,14 +393,20 @@ function automaticSource(streams, playingFrames) {
 }
 
 // 4. State Synchronization
-async function loadState() {
+function loadState() {
+  // A progress event can arrive before the snapshot that builds its card.
+  const updates = new Map();
+  pendingQueueRead = updates;
   api.runtime.sendMessage({ type: 'GET_STATE', tabId: currentTabId }, (resp) => {
     if (resp) {
+      if (pendingQueueRead === updates) {
+        renderQueue(resp.activeJobs, resp.queuedJobs);
+        renderHistory(resp.history);
+        for (const [id, data] of updates) activeProgress.get(id)?.(data);
+      }
       updateBootstrapStatus(resp.bootstrapStatus);
+      streamRevision = resp.streamRevision;
       updateStreamsDropdown(resp.detectedStreams);
-      renderQueue(resp.activeJobs, resp.queuedJobs);
-      renderHistory(resp.history);
-
       if (resp.hostConnected) {
         updateHostStatus(true);
       } else if (!hostCheckedOnce) {
@@ -412,6 +419,7 @@ async function loadState() {
         updateHostStatus(false);
       }
     }
+    if (pendingQueueRead === updates) pendingQueueRead = null;
   });
 }
 
@@ -425,12 +433,18 @@ function handleBackgroundMessage(msg) {
   } else if (msg.type === 'BOOTSTRAP_UPDATE') {
     updateBootstrapStatus(msg.status);
   } else if (msg.type === 'STATE_SNAPSHOT') {
+    pendingQueueRead = null; // This broadcast supersedes any earlier queue read.
     updateHostStatus(msg.hostConnected);
     updateBootstrapStatus(msg.bootstrapStatus);
     renderQueue(msg.activeJobs, msg.queuedJobs);
     renderHistory(msg.history);
   } else if (msg.type === 'JOB_PROGRESS') {
-    loadState();
+    pendingQueueRead?.set(msg.job_id, msg.data);
+    activeProgress.get(msg.job_id)?.(msg.data);
+    if (streamRevision !== msg.streamRevision) {
+      streamRevision = msg.streamRevision;
+      api.runtime.sendMessage({ type: 'GET_STREAMS', tabId: currentTabId }, updateStreamsDropdown);
+    }
   } else if (msg.type === 'JOB_COMPLETED') {
     loadState();
     showToast('Download finished.');
@@ -610,6 +624,7 @@ function renderQueue(activeJobs = [], queuedJobs = []) {
     queueBadge.classList.add('hidden');
   }
 
+  activeProgress.clear();
   queueJobList.innerHTML = '';
 
   if (total === 0) {
@@ -661,12 +676,9 @@ function createJobCard(job, isActive) {
   progContainer.setAttribute('aria-label', `Progress for ${job.title || 'download'}`);
   progContainer.setAttribute('aria-valuemin', '0');
   progContainer.setAttribute('aria-valuemax', '100');
-  progContainer.setAttribute('aria-valuenow', String(Math.round(isActive ? (job.percent || 0) : 0)));
 
   const progFill = document.createElement('div');
   progFill.className = 'progress-bar-fill';
-  const pct = isActive ? (job.percent || 0) : 0;
-  progFill.style.width = `${pct}%`;
 
   progContainer.appendChild(progFill);
   card.appendChild(progContainer);
@@ -676,12 +688,19 @@ function createJobCard(job, isActive) {
   info.className = 'job-progress-info';
 
   const statusSpan = document.createElement('span');
-  statusSpan.textContent = isActive ? (job.status || 'Downloading...') : 'Queued';
 
   const speedSpan = document.createElement('span');
-  if (isActive && job.speed) {
-    speedSpan.textContent = `${job.percent ? job.percent.toFixed(1) + '%' : ''} • ${job.speed} ${job.eta ? '• ETA ' + job.eta : ''}`;
-  } else if (!isActive) {
+  function setProgress({ percent, status, speed, eta }, defaultStatus = 'downloading') {
+    progContainer.setAttribute('aria-valuenow', String(Math.round(percent || 0)));
+    progFill.style.width = `${percent || 0}%`;
+    statusSpan.textContent = status || defaultStatus;
+    speedSpan.textContent = speed ? `${percent ? percent.toFixed(1) + '%' : ''} • ${speed} ${eta ? '• ETA ' + eta : ''}` : '';
+  }
+  if (isActive) {
+    setProgress(job, 'Downloading...');
+    activeProgress.set(job.job_id, setProgress);
+  } else {
+    setProgress({ status: 'Queued' });
     speedSpan.textContent = 'Up next';
   }
 

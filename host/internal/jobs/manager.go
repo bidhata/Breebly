@@ -14,6 +14,13 @@ import (
 	"breebly/host/internal/storage"
 )
 
+type queuedJob struct {
+	spec   *protocol.CanonicalJobSpec
+	record *storage.PersistedJob
+	writer *protocol.Writer
+	logger *logging.Logger
+}
+
 // Manager controls the concurrency, execution, and persistent lifecycle of download jobs.
 type Manager struct {
 	mu          sync.Mutex
@@ -21,10 +28,9 @@ type Manager struct {
 
 	// Active running jobs
 	activeCancels map[string]context.CancelFunc
-	runningCount  int
 
 	// Queued jobs
-	queue []*protocol.CanonicalJobSpec
+	queue []queuedJob
 
 	// Persistent Store
 	store   *storage.StateStore
@@ -37,9 +43,9 @@ type Manager struct {
 	// ensure installs yt-dlp and ffmpeg when they are missing. It is a field so tests can replace it.
 	ensure func(ctx context.Context, onProgress engine.ProgressCallback) (ytdlp, ffmpeg string, err error)
 
-	// pending holds jobs that were accepted while the engines were still being installed; the value is
-	// true once the user cancelled them. Guarded by mu.
-	pending map[string]bool
+	// pending holds jobs that were accepted while the engines were still being installed; the record is
+	// nil once the user cancelled them. Guarded by mu.
+	pending map[string]*storage.PersistedJob
 }
 
 // NewManager creates a Job Manager with the specified StateStore.
@@ -48,8 +54,7 @@ func NewManager(store *storage.StateStore) *Manager {
 		concurrency:   1,
 		activeCancels: make(map[string]context.CancelFunc),
 		ensure:        engine.EnsureEngines,
-		pending:       make(map[string]bool),
-		queue:         make([]*protocol.CanonicalJobSpec, 0),
+		pending:       make(map[string]*storage.PersistedJob),
 		history:       make([]*storage.PersistedJob, 0),
 		store:         store,
 	}
@@ -136,7 +141,7 @@ func (m *Manager) HandleStart(
 		m.enqueueLocked(spec, pJob, writer, logger)
 		return nil
 	}
-	m.pending[spec.JobID] = false
+	m.pending[spec.JobID] = pJob
 	go m.bootstrapThenEnqueue(ctx, spec, pJob, writer, logger)
 	return nil
 }
@@ -151,7 +156,7 @@ func (m *Manager) bootstrapThenEnqueue(ctx context.Context, spec *protocol.Canon
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cancelled := m.pending[spec.JobID]
+	cancelled := m.pending[spec.JobID] == nil
 	delete(m.pending, spec.JobID)
 	if err == nil && m.ytdlpPath == "" {
 		m.ytdlpPath = ytdlp
@@ -165,13 +170,7 @@ func (m *Manager) bootstrapThenEnqueue(ctx context.Context, spec *protocol.Canon
 	}
 	if err != nil {
 		logger.Error("manager", "Engine bootstrap failed: %v", err)
-		code := engine.ErrorCode(err)
-		pJob.State = "failed"
-		pJob.ErrorCode = code
-		pJob.ErrorMessage = err.Error()
-		pJob.UpdatedAt = time.Now().UTC()
-		m.saveJobLocked(pJob)
-		emitJobError(writer, spec.JobID, code, fmt.Sprintf("Failed to set up the download tools: %v", err))
+		m.finishLocked(pJob, nil, &JobError{Code: engine.ErrorCode(err), Message: fmt.Sprintf("Failed to set up the download tools: %v", err)}, writer, logger)
 		return
 	}
 	m.enqueueLocked(spec, pJob, writer, logger)
@@ -181,15 +180,17 @@ func (m *Manager) bootstrapThenEnqueue(ctx context.Context, spec *protocol.Canon
 func (m *Manager) enqueueLocked(spec *protocol.CanonicalJobSpec, pJob *storage.PersistedJob, writer *protocol.Writer, logger *logging.Logger) {
 	pJob.State = "queued"
 	pJob.UpdatedAt = time.Now().UTC()
-	m.saveJobLocked(pJob)
-
-	if m.runningCount < m.concurrency {
-		m.startJobLocked(spec, pJob, writer, logger)
-	} else {
-		m.queue = append(m.queue, spec)
-		logger.Info("manager", "Job %s added to queue (queue size: %d)", spec.JobID, len(m.queue))
+	if !m.saveLiveLocked(pJob, writer, logger) {
+		return
 	}
 
+	job := queuedJob{spec, pJob, writer, logger}
+	if len(m.activeCancels) < m.concurrency {
+		m.startJobLocked(job)
+	} else {
+		m.queue = append(m.queue, job)
+		logger.Info("manager", "Job %s added to queue (queue size: %d)", spec.JobID, len(m.queue))
+	}
 }
 
 // isLiveLocked reports whether a job with this id is running or waiting in the queue. Caller holds m.mu.
@@ -201,88 +202,45 @@ func (m *Manager) isLiveLocked(jobID string) bool {
 		return true
 	}
 	for _, q := range m.queue {
-		if q.JobID == jobID {
+		if q.spec.JobID == jobID {
 			return true
 		}
 	}
 	return false
 }
 
-func (m *Manager) startJobLocked(
-	spec *protocol.CanonicalJobSpec,
-	pJob *storage.PersistedJob,
-	writer *protocol.Writer,
-	logger *logging.Logger,
-) {
-	m.runningCount++
+func (m *Manager) dispatchLocked() {
+	for len(m.queue) > 0 && len(m.activeCancels) < m.concurrency {
+		job := m.queue[0]
+		m.queue[0] = queuedJob{} // release the spec (including any cookies) when dequeued
+		m.queue = m.queue[1:]
+		m.startJobLocked(job)
+	}
+}
+
+func (m *Manager) startJobLocked(job queuedJob) {
+	spec, pJob := job.spec, job.record
 	ytdlpPath, ffmpegPath := m.ytdlpPath, m.ffmpegPath
 	if ffmpegPath == "" { // the user may have installed ffmpeg since the engines were checked
 		if p, ok := engine.FindBinary("ffmpeg"); ok {
 			m.ffmpegPath, ffmpegPath = p, p
 		}
 	}
-	jobCtx, cancel := context.WithCancel(context.Background())
-	m.activeCancels[spec.JobID] = cancel
-
 	pJob.State = "downloading"
 	pJob.UpdatedAt = time.Now().UTC()
-	m.saveJobLocked(pJob)
-
+	if !m.saveLiveLocked(pJob, job.writer, job.logger) {
+		return
+	}
+	jobCtx, cancel := context.WithCancel(context.Background())
+	m.activeCancels[spec.JobID] = cancel
 	go func() {
-		defer func() {
-			m.mu.Lock()
-			delete(m.activeCancels, spec.JobID)
-			m.runningCount--
-
-			// Dispatch next job in queue if any
-			if len(m.queue) > 0 && m.runningCount < m.concurrency {
-				nextSpec := m.queue[0]
-				m.queue = m.queue[1:]
-
-				// Find or create matching persisted record
-				var nextPJob *storage.PersistedJob
-				for _, h := range m.history {
-					if h.JobID == nextSpec.JobID {
-						nextPJob = h
-						break
-					}
-				}
-				if nextPJob == nil {
-					nextPJob = &storage.PersistedJob{
-						JobID:     nextSpec.JobID,
-						URL:       nextSpec.URL,
-						Title:     nextSpec.Title,
-						Format:    nextSpec.Format,
-						Quality:   nextSpec.Quality,
-						OutputDir: nextSpec.OutputDir,
-						State:     "queued",
-						CreatedAt: time.Now().UTC(),
-						UpdatedAt: time.Now().UTC(),
-					}
-				}
-				m.startJobLocked(nextSpec, nextPJob, writer, logger)
-			}
-			m.mu.Unlock()
-		}()
-
-		err := ExecuteJob(jobCtx, ytdlpPath, ffmpegPath, spec, writer, logger)
-
+		complete, failure := runJob(jobCtx, ytdlpPath, ffmpegPath, spec, job.writer, job.logger)
+		cancel()
 		m.mu.Lock()
-		pJob.UpdatedAt = time.Now().UTC()
-		if err == nil {
-			pJob.State = "completed"
-			pJob.CompletedAt = time.Now().UTC().Format(time.RFC3339)
-		} else if jobCtx.Err() != nil {
-			pJob.State = "cancelled"
-			pJob.ErrorCode = protocol.ErrCodeCancelled
-			pJob.ErrorMessage = "Download cancelled by user"
-		} else {
-			pJob.State = "failed"
-			pJob.ErrorCode = ErrorCode(err)
-			pJob.ErrorMessage = err.Error()
-		}
-		m.saveJobLocked(pJob)
-		m.mu.Unlock()
+		defer m.mu.Unlock()
+		delete(m.activeCancels, spec.JobID)
+		m.finishLocked(pJob, complete, failure, job.writer, job.logger)
+		m.dispatchLocked()
 	}()
 }
 
@@ -297,21 +255,13 @@ func (m *Manager) HandleCancel(
 	defer m.mu.Unlock()
 
 	// A job still waiting for the engines to be installed
-	if _, booting := m.pending[jobID]; booting {
-		m.pending[jobID] = true
-		logger.Info("manager", "Cancelling job %s while the engines are being installed", jobID)
-		for _, h := range m.history {
-			if h.JobID == jobID {
-				h.State = "cancelled"
-				h.ErrorCode = protocol.ErrCodeCancelled
-				h.ErrorMessage = "Cancelled before it started"
-				h.UpdatedAt = time.Now().UTC()
-				m.saveJobLocked(h)
-				break
-			}
+	if record, booting := m.pending[jobID]; booting {
+		if record == nil {
+			return nil
 		}
-		emitJobError(writer, jobID, protocol.ErrCodeCancelled, "Cancelled before it started")
-		return nil
+		m.pending[jobID] = nil
+		logger.Info("manager", "Cancelling job %s while the engines are being installed", jobID)
+		return m.finishLocked(record, nil, &JobError{Code: protocol.ErrCodeCancelled, Message: "Cancelled before it started"}, writer, logger)
 	}
 
 	// Check active jobs
@@ -323,28 +273,60 @@ func (m *Manager) HandleCancel(
 
 	// Check queued jobs
 	for i, qJob := range m.queue {
-		if qJob.JobID == jobID {
-			m.queue = append(m.queue[:i], m.queue[i+1:]...)
+		if qJob.spec.JobID == jobID {
+			m.queue = slices.Delete(m.queue, i, i+1)
 			logger.Info("manager", "Removed job %s from queue", jobID)
 
-			for _, h := range m.history {
-				if h.JobID == jobID {
-					h.State = "cancelled"
-					h.ErrorCode = protocol.ErrCodeCancelled
-					h.ErrorMessage = "Cancelled while queued"
-					h.UpdatedAt = time.Now().UTC()
-					m.saveJobLocked(h)
-					break
-				}
-			}
-
-			emitJobError(writer, jobID, protocol.ErrCodeCancelled, "Cancelled while queued")
-			return nil
+			return m.finishLocked(qJob.record, nil, &JobError{Code: protocol.ErrCodeCancelled, Message: "Cancelled while queued"}, writer, logger)
 		}
 	}
 
 	logger.Warn("manager", "Cancel requested for non-existent job: %s", jobID)
 	return nil
+}
+
+// finishLocked commits the outcome before publishing it or dispatching another job.
+func (m *Manager) finishLocked(record *storage.PersistedJob, complete *protocol.JobCompleteEvent, failure *JobError, writer *protocol.Writer, logger *logging.Logger) error {
+	record.UpdatedAt = time.Now().UTC()
+	if failure == nil {
+		record.State = "completed"
+		record.Filename = complete.Filename
+		record.OutputDir = complete.OutputDir
+		record.CompletedAt = complete.CompletedAt
+	} else {
+		record.State = "failed"
+		if failure.Code == protocol.ErrCodeCancelled {
+			record.State = "cancelled"
+		}
+		record.ErrorCode = failure.Code
+		record.ErrorMessage = failure.Message
+	}
+	err := m.saveJobLocked(record)
+	if err != nil {
+		message := "Could not save the final job state. Job history may be out of date."
+		if complete != nil {
+			message = "The downloader finished, but its result could not be saved. Check the output folder before retrying."
+		}
+		logger.Error("manager", "Could not save %s state for job %s: %v", record.State, record.JobID, err)
+		failure = &JobError{Code: protocol.ErrCodeInternalError, Message: message}
+		record.State = "failed"
+		record.CompletedAt = ""
+		record.ErrorCode = failure.Code
+		record.ErrorMessage = message
+	}
+	publishOutcome(writer, record.JobID, complete, failure)
+	return err
+}
+
+// Once acceptance has been sent, a transition that can't be saved must end the
+// job explicitly. Don't launch an untracked download.
+func (m *Manager) saveLiveLocked(record *storage.PersistedJob, writer *protocol.Writer, logger *logging.Logger) bool {
+	if err := m.saveJobLocked(record); err != nil {
+		logger.Error("manager", "Could not save %s state for job %s: %v", record.State, record.JobID, err)
+		m.finishLocked(record, nil, &JobError{Code: protocol.ErrCodeInternalError, Message: "Could not save this job; the download was not started."}, writer, logger)
+		return false
+	}
+	return true
 }
 
 // HandleSetConcurrency updates the concurrent downloads limit (1 to 3).
@@ -357,42 +339,9 @@ func (m *Manager) HandleSetConcurrency(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if limit < 1 {
-		limit = 1
-	} else if limit > 3 {
-		limit = 3
-	}
-
-	m.concurrency = limit
-	logger.Info("manager", "Concurrency limit set to %d", limit)
-
-	// If limit increased, dispatch waiting jobs
-	for len(m.queue) > 0 && m.runningCount < m.concurrency {
-		nextSpec := m.queue[0]
-		m.queue = m.queue[1:]
-
-		var nextPJob *storage.PersistedJob
-		for _, h := range m.history {
-			if h.JobID == nextSpec.JobID {
-				nextPJob = h
-				break
-			}
-		}
-		if nextPJob == nil {
-			nextPJob = &storage.PersistedJob{
-				JobID:     nextSpec.JobID,
-				URL:       nextSpec.URL,
-				Title:     nextSpec.Title,
-				Format:    nextSpec.Format,
-				Quality:   nextSpec.Quality,
-				OutputDir: nextSpec.OutputDir,
-				State:     "queued",
-				CreatedAt: time.Now().UTC(),
-				UpdatedAt: time.Now().UTC(),
-			}
-		}
-		m.startJobLocked(nextSpec, nextPJob, writer, logger)
-	}
+	m.concurrency = min(3, max(1, limit))
+	logger.Info("manager", "Concurrency limit set to %d", m.concurrency)
+	m.dispatchLocked()
 
 	resp := map[string]any{
 		"protocol_version": protocol.CurrentProtocolVersion,
@@ -412,12 +361,12 @@ func (m *Manager) HandleForgetHistory(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.history = slices.DeleteFunc(m.history, func(j *storage.PersistedJob) bool { return !j.Live() })
 	if m.store != nil {
 		if err := m.store.ClearHistory(); err != nil {
 			return err
 		}
 	}
+	m.history = slices.DeleteFunc(m.history, func(j *storage.PersistedJob) bool { return !j.Live() })
 	logger.Info("manager", "History cleared by user")
 
 	resp := map[string]any{
@@ -446,11 +395,11 @@ func (m *Manager) HandleListJobs(
 
 	queuedIDs := make([]string, 0, len(m.queue))
 	for _, q := range m.queue {
-		queuedIDs = append(queuedIDs, q.JobID)
+		queuedIDs = append(queuedIDs, q.spec.JobID)
 	}
 
-	for id, cancelled := range m.pending {
-		if !cancelled {
+	for id, record := range m.pending {
+		if record != nil {
 			queuedIDs = append(queuedIDs, id)
 		}
 	}
@@ -497,43 +446,34 @@ func (m *Manager) HandleListJobs(
 	return writer.WriteMessage(payload)
 }
 
-func (m *Manager) saveJobLocked(job *storage.PersistedJob) {
+func (m *Manager) saveJobLocked(job *storage.PersistedJob) error {
 	m.rememberJobLocked(job)
 	if m.store != nil {
-		_ = m.store.SaveJob(job)
+		return m.store.SaveJob(job)
 	}
+	return nil
 }
 
 func (m *Manager) rememberJobLocked(job *storage.PersistedJob) {
-	found := false
-	for i, h := range m.history {
-		if h.JobID == job.JobID {
-			m.history[i] = job
-			found = true
-			break
-		}
+	i := slices.IndexFunc(m.history, func(h *storage.PersistedJob) bool { return h.JobID == job.JobID })
+	if i < 0 {
+		m.history = slices.Insert(m.history, 0, job)
+	} else if !job.Live() {
+		// This outcome must survive the retention pass even if it was the oldest queued job.
+		copy(m.history[1:i+1], m.history[:i])
+		m.history[0] = job
+	} else {
+		m.history[i] = job
 	}
-	if !found {
-		m.history = append([]*storage.PersistedJob{job}, m.history...)
+	if len(m.history) <= 50 {
+		return
 	}
-
-	// Keep the newest 50, but drop only finished jobs: evicting a running or queued one would hide it
-	// from the browser's job list while it is still working.
-	for len(m.history) > 50 {
-		evicted := false
-		for i := len(m.history) - 1; i >= 0; i-- {
-			switch m.history[i].State {
-			case "completed", "failed", "cancelled", "interrupted":
-				m.history = append(m.history[:i], m.history[i+1:]...)
-				evicted = true
-			}
-			if evicted {
-				break
-			}
+	finished := 0
+	m.history = slices.DeleteFunc(m.history, func(h *storage.PersistedJob) bool {
+		if h.Live() {
+			return false
 		}
-		if !evicted {
-			break // everything left is live; never drop it
-		}
-	}
-
+		finished++
+		return finished > 50
+	})
 }

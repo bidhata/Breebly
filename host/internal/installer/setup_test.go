@@ -245,3 +245,17 @@ func TestSetupDarwinUsesApplicationSupport(t *testing.T) {
 		}
 	}
 }
+
+// Lexically identical paths are only a successful no-op for an existing binary.
+func TestPropCopyToSameDirectoryRequiresSource(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"companion", "Companion.exe", "with space"} {
+		src := filepath.Join(dir, name)
+		if dest, err := CopyToStableDir(src, dir); err == nil || dest != "" {
+			t.Fatalf("missing %q returned %q, %v", name, dest, err)
+		}
+	}
+	if dest, err := CopyToStableDir(dir, filepath.Dir(dir)); err == nil || dest != "" {
+		t.Fatalf("directory returned %q, %v", dest, err)
+	}
+}

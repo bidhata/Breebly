@@ -217,7 +217,7 @@ function loadPopup(names, over = {}) {
   const emptyHistoryMsg = fakeEl(), historyJobList = fakeEl();
   const globals = {
     document: { createElement: fakeEl }, api: { runtime: { sendMessage: (m, cb) => { sent.push(m); if (cb) cb({ ok: true }); } } },
-    historyJobList, emptyHistoryMsg, switchTab: (t) => tabs.push(t), showToast: (m) => toasts.push(m), loadState: () => {},
+    historyJobList, emptyHistoryMsg, activeProgress: new Map(), switchTab: (t) => tabs.push(t), showToast: (m) => toasts.push(m), loadState: () => {},
     updateHostStatus() {}, updateBootstrapStatus() {}, renderQueue() {}, renderHistory() {}, downloadDirInput: { value: '' },
     ...over,
   };

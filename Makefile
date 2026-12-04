@@ -25,41 +25,38 @@ build:
 	mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/breebly-companion breebly/host/cmd/breebly-companion
 
+# One publisher per destination. mkdir is atomic across processes on Linux and macOS.
+# After an unclean stop, verify no build is running before removing the lock directory.
+define with_dist_lock
+@set -e; mkdir -p "$(DIST_DIR)"; lock="$(DIST_DIR)/.packaging.lock"; \
+mkdir "$$lock" || { echo "Output busy: $$lock" >&2; exit 1; }; \
+trap 'rmdir "$$lock"' EXIT; $(1)
+endef
+
 build-all:
-	mkdir -p $(DIST_DIR)
-	# Windows amd64
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/breebly-companion-windows-amd64.exe breebly/host/cmd/breebly-companion
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/test-suite-windows.exe breebly/host/cmd/windows-test-runner
-	# macOS amd64 & arm64
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/breebly-companion-macos-amd64 breebly/host/cmd/breebly-companion
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/breebly-companion-macos-arm64 breebly/host/cmd/breebly-companion
-	# Linux amd64 & arm64
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/breebly-companion-linux-amd64 breebly/host/cmd/breebly-companion
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/breebly-companion-linux-arm64 breebly/host/cmd/breebly-companion
+	$(call with_dist_lock,$(MAKE) build-binaries)
+
+.PHONY: build-binaries
+build-binaries:
+	mkdir -p "$(DIST_DIR)"
+	@set -e; for target in windows-amd64 darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do \
+		os=$${target%-*}; arch=$${target#*-}; name=$$target; \
+		case $$os in windows) name=$$target.exe;; darwin) name=macos-$$arch;; esac; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags="$(LDFLAGS)" -o "$(DIST_DIR)/breebly-companion-$$name" ./host/cmd/breebly-companion; \
+	done
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o "$(DIST_DIR)/test-suite-windows.exe" ./host/cmd/windows-test-runner
 
 package-extension:
-	mkdir -p $(DIST_DIR)
-	# Chrome package
-	rm -rf /tmp/ext-chrome && cp -r extension /tmp/ext-chrome
-	cp /tmp/ext-chrome/manifest_chrome.json /tmp/ext-chrome/manifest.json
-	rm -f /tmp/ext-chrome/manifest_chrome.json /tmp/ext-chrome/manifest_firefox.json
-	cd /tmp/ext-chrome && zip -r $(CURDIR)/$(DIST_DIR)/extension-chrome.zip .
-	# Chrome Web Store package: same extension without the pinned "key" (the store assigns its own ID)
-	rm -rf /tmp/ext-chrome-store && cp -r /tmp/ext-chrome /tmp/ext-chrome-store
-	sed -i.bak '/^  "key":/d' /tmp/ext-chrome-store/manifest.json && rm -f /tmp/ext-chrome-store/manifest.json.bak
-	cd /tmp/ext-chrome-store && zip -r $(CURDIR)/$(DIST_DIR)/extension-chrome-store.zip .
-	# Firefox package
-	rm -rf /tmp/ext-firefox && cp -r extension /tmp/ext-firefox
-	cp /tmp/ext-firefox/manifest_firefox.json /tmp/ext-firefox/manifest.json
-	rm -f /tmp/ext-firefox/manifest_chrome.json /tmp/ext-firefox/manifest_firefox.json
-	cd /tmp/ext-firefox && zip -r $(CURDIR)/$(DIST_DIR)/extension-firefox.zip .
-	rm -rf /tmp/ext-chrome /tmp/ext-chrome-store /tmp/ext-firefox
+	$(call with_dist_lock,python3 scripts/package_extension.py "$(DIST_DIR)")
 
-package-setup: build-all package-extension
-	sh scripts/package-setup.sh "$(DIST_DIR)"
+package-setup:
+	$(call with_dist_lock,$(MAKE) build-binaries && python3 scripts/package_extension.py "$(DIST_DIR)" && sh scripts/package-setup.sh "$(DIST_DIR)")
 
 checksums:
-	cd $(DIST_DIR) && sha256sum breebly-companion-* test-suite-windows.exe $(notdir $(wildcard $(DIST_DIR)/Breebly-Setup-Windows-x64.exe)) *.zip > SHA256SUMS.txt
+	@set -e; cd "$(DIST_DIR)"; set -- breebly-companion-* test-suite-windows.exe *.zip; \
+	if test -f Breebly-Setup-Windows-x64.exe; then set -- "$$@" Breebly-Setup-Windows-x64.exe; fi; \
+	tmp=$$(mktemp .SHA256SUMS.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+	sha256sum "$$@" > "$$tmp"; chmod 644 "$$tmp"; mv -f "$$tmp" SHA256SUMS.txt
 
 clean:
-	rm -rf $(BUILD_DIR) $(DIST_DIR)
+	rm -rf -- "$(BUILD_DIR)" "$(DIST_DIR)"

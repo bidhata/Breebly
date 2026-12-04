@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -259,19 +260,26 @@ func validateChromeManifestFile(report *DiagnosticReport, path, expectedExe, exp
 	if !checkManifestPathExists(report, "Chrome", m.Path) {
 		return
 	}
-	wantID := strings.Trim(strings.TrimPrefix(strings.TrimSpace(expectedChromeID), "chrome-extension://"), "/")
-	if wantID == "" {
-		wantID = DefaultChromeID
+	var wantIDs []string
+	for id := range strings.SplitSeq(expectedChromeID, ",") {
+		if id = chromeExtensionID(id); id != "" {
+			wantIDs = append(wantIDs, id)
+		}
 	}
-	wantOrigin := "chrome-extension://" + wantID + "/"
-	if !containsString(m.AllowedOrigins, wantOrigin) {
-		report.Checks = append(report.Checks, CheckItem{
-			Name:    "Chrome Manifest Allows The Extension",
-			Passed:  false,
-			Details: fmt.Sprintf("%s is not in allowed_origins %v, so the browser would refuse to start the companion", wantOrigin, m.AllowedOrigins),
-		})
-		report.OverallOK = false
-		return
+	if len(wantIDs) == 0 {
+		wantIDs = []string{DefaultChromeID}
+	}
+	for _, wantID := range wantIDs {
+		wantOrigin := "chrome-extension://" + wantID + "/"
+		if !slices.Contains(m.AllowedOrigins, wantOrigin) {
+			report.Checks = append(report.Checks, CheckItem{
+				Name:    "Chrome Manifest Allows The Extension",
+				Passed:  false,
+				Details: fmt.Sprintf("%s is not in allowed_origins %v, so the browser would refuse to start the companion", wantOrigin, m.AllowedOrigins),
+			})
+			report.OverallOK = false
+			return
+		}
 	}
 
 	report.Checks = append(report.Checks, CheckItem{
@@ -333,7 +341,7 @@ func validateFirefoxManifestFile(report *DiagnosticReport, path, expectedExe, ex
 	if wantFF == "" {
 		wantFF = DefaultFirefoxID
 	}
-	if !containsString(m.AllowedExtensions, wantFF) {
+	if !slices.Contains(m.AllowedExtensions, wantFF) {
 		report.Checks = append(report.Checks, CheckItem{
 			Name:    "Firefox Manifest Allows The Extension",
 			Passed:  false,
@@ -363,14 +371,5 @@ func checkManifestPathExists(report *DiagnosticReport, browser, path string) boo
 		Details: fmt.Sprintf("The manifest points at %q, which does not exist. Run the companion once to register it again.", path),
 	})
 	report.OverallOK = false
-	return false
-}
-
-func containsString(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
 	return false
 }

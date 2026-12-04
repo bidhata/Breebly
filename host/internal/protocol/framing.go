@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 )
 
@@ -21,8 +22,10 @@ var (
 	ErrPrematureEOF    = errors.New("premature end of stream while reading message")
 )
 
-// Reader reads 4-byte little-endian length-prefixed messages.
+// Reader reads 4-byte little-endian length-prefixed messages from one sequential stream.
+// Calls to ReadMessage must not overlap.
 type Reader struct {
+	header  [4]byte
 	r       io.Reader
 	maxSize uint32
 }
@@ -38,17 +41,18 @@ func NewReader(r io.Reader, maxSize uint32) *Reader {
 
 // ReadMessage reads the 4-byte little-endian length prefix followed by the payload.
 func (r *Reader) ReadMessage() ([]byte, error) {
-	var length uint32
-	if err := binary.Read(r.r, binary.LittleEndian, &length); err != nil {
+	if _, err := io.ReadFull(r.r, r.header[:]); err != nil {
 		return nil, err
 	}
 
+	length := binary.LittleEndian.Uint32(r.header[:])
 	if length == 0 {
 		return nil, ErrZeroLength
 	}
 
-	if length > r.maxSize {
-		return nil, fmt.Errorf("%w: got %d bytes, max is %d bytes", ErrMessageTooLarge, length, r.maxSize)
+	maxPayload := min(uint64(r.maxSize), uint64(math.MaxInt))
+	if uint64(length) > maxPayload {
+		return nil, fmt.Errorf("%w: got %d bytes, max is %d bytes", ErrMessageTooLarge, length, maxPayload)
 	}
 
 	buf := make([]byte, length)
@@ -80,12 +84,13 @@ func NewWriter(w io.Writer, maxSize uint32) *Writer {
 
 // WriteMessage writes the 4-byte little-endian length prefix followed by the payload atomically.
 func (w *Writer) WriteMessage(payload []byte) error {
-	length := uint32(len(payload))
+	length := len(payload)
 	if length == 0 {
 		return ErrZeroLength
 	}
-	if length > w.maxSize {
-		return fmt.Errorf("%w: payload %d bytes exceeds max %d bytes", ErrMessageTooLarge, length, w.maxSize)
+	maxPayload := min(uint64(w.maxSize), uint64(math.MaxInt-4))
+	if uint64(length) > maxPayload {
+		return fmt.Errorf("%w: payload %d bytes exceeds max %d bytes", ErrMessageTooLarge, length, maxPayload)
 	}
 
 	w.mu.Lock()
@@ -93,9 +98,12 @@ func (w *Writer) WriteMessage(payload []byte) error {
 
 	// Write length prefix and payload in a single write operation if possible to avoid interleaving
 	frame := make([]byte, 4+length)
-	binary.LittleEndian.PutUint32(frame[:4], length)
+	binary.LittleEndian.PutUint32(frame[:4], uint32(length))
 	copy(frame[4:], payload)
 
-	_, err := w.w.Write(frame)
+	n, err := w.w.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
 	return err
 }

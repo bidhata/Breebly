@@ -11,14 +11,6 @@ import (
 	"time"
 )
 
-// propKnownBug skips a test that documents a REAL production bug unless PROP_KNOWN_BUGS=1.
-func propKnownBug(t *testing.T, id, what string) {
-	t.Helper()
-	if os.Getenv("PROP_KNOWN_BUGS") != "1" {
-		t.Skipf("KNOWN BUG %s: %s (run with PROP_KNOWN_BUGS=1 to see it fail)", id, what)
-	}
-}
-
 // propRand returns a logged-seed RNG. Set PROP_SEED to replay a failure.
 func propRand(t *testing.T) *rand.Rand {
 	t.Helper()

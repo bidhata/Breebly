@@ -1,6 +1,6 @@
 package tests
 
-// Regression / property tests for every bug fixed in Breebly's history (see /root/audit/history_bugs.md).
+// Regression properties covering download, setup and state behavior across packages.
 // Run: go test -count=1 -run 'Reg' ./host/tests/        (PROP_SEED=<n> replays a seed)
 // Every identifier declared here is prefixed with "reg".
 
@@ -113,7 +113,7 @@ func regErrEvent(evs []map[string]any) map[string]any {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bug 1: login-blocked downloads were reported as generic YTDLP_ERROR (uncommitted tree)
+// Bug 1: login-blocked downloads were reported as generic YTDLP_ERROR.
 // ---------------------------------------------------------------------------------------------
 
 var regAuthTexts = []string{
@@ -214,8 +214,7 @@ func TestRegExecuteJobReportsAuthRequired(t *testing.T) {
 	for _, c := range cases {
 		for i := 0; i < 4; i++ {
 			text := c.texts[r.Intn(len(c.texts))]
-			// the sleep gives runner.go's stderr goroutine time to drain (see TestRegExecuteJobStderrNotLostKnownBug)
-			script := fmt.Sprintf("echo '%s' >&2\nsleep 0.2\nexit 1\n", strings.ReplaceAll(text, "'", "'\\''"))
+			script := fmt.Sprintf("echo '%s' >&2\nexit 1\n", strings.ReplaceAll(text, "'", "'\\''"))
 			evs, _, err := regRunJob(t, script, &protocol.CanonicalJobSpec{JobID: "j" + strconv.Itoa(i), URL: "https://example.com/v"})
 			ev := regErrEvent(evs)
 			if ev == nil || ev["code"] != c.want {

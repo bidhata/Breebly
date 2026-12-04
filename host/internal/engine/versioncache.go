@@ -4,16 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"breebly/host/internal/appdir"
 )
 
-// A cold companion start used to run `yt-dlp --version` on every handshake. The yt-dlp zipapp needs
-// roughly 450 ms of Python start-up just to print that line, and the companion handles messages one at
-// a time, so the whole handshake (default folders, job history) waited behind it. Versions are now
-// remembered on disk, keyed by the binary's path, size and modification time. Replacing or updating a
-// binary changes its size or time, so a stale version can never be reported.
-
+// A handshake can avoid launching both binaries by reading their version records once.
+// Path, size and mtime detect normal updates; an identical-size replacement preserving mtime is indistinguishable.
 const versionCacheFile = "engine-versions.json"
 
 type cachedVersionEntry struct {
@@ -30,38 +27,52 @@ func versionCachePath() string {
 	return filepath.Join(appdir.Dir(configDir), versionCacheFile)
 }
 
-func loadVersionCache(path string) map[string]cachedVersionEntry {
-	entries := map[string]cachedVersionEntry{}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &entries) // a corrupt cache is simply rebuilt
+type versionCache map[string]cachedVersionEntry
+
+func loadVersionCache(path string) versionCache {
+	var entries versionCache
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &entries) == nil && entries != nil {
+		return entries
 	}
-	return entries
+	return make(versionCache)
 }
 
-// cachedVersion returns the version of the binary at binPath, running probe only when the binary is
-// new or changed since the version was recorded. Cache failures are never fatal: it just probes.
-func cachedVersion(binPath string, probe func() string) string {
+// Keep the slow probes outside the write lock. A miss merges only the new entry
+// into the latest on-disk snapshot, including results from other goroutines.
+var versionWriteMu sync.Mutex
+
+func (entries versionCache) version(cachePath, binPath string, probe func() string) string {
 	fi, err := os.Stat(binPath)
 	if err != nil {
 		return probe()
 	}
-	cache := versionCachePath()
-	entries := loadVersionCache(cache)
-	if e, ok := entries[binPath]; ok && e.Version != "" && e.Size == fi.Size() && e.ModNano == fi.ModTime().UnixNano() {
+	if e := entries[binPath]; e.Version != "" && e.Size == fi.Size() && e.ModNano == fi.ModTime().UnixNano() {
 		return e.Version
 	}
 	version := probe()
-	if version == "" {
-		return ""
-	}
-	entries[binPath] = cachedVersionEntry{Size: fi.Size(), ModNano: fi.ModTime().UnixNano(), Version: version}
-	if data, err := json.Marshal(entries); err == nil {
-		if err := os.MkdirAll(filepath.Dir(cache), 0o755); err == nil {
-			tmp := cache + ".tmp"
-			if os.WriteFile(tmp, data, 0o644) == nil {
-				_ = os.Rename(tmp, cache)
-			}
-		}
+	if version != "" {
+		saveVersion(cachePath, binPath, cachedVersionEntry{Size: fi.Size(), ModNano: fi.ModTime().UnixNano(), Version: version})
 	}
 	return version
+}
+
+func saveVersion(path, binPath string, entry cachedVersionEntry) {
+	versionWriteMu.Lock()
+	defer versionWriteMu.Unlock()
+	entries := loadVersionCache(path)
+	entries[binPath] = entry
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	// Other companion processes can write concurrently. Each publishes a complete
+	// file; a superseded entry is harmless and will be probed on the next miss.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".engine-versions-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	err = json.NewEncoder(tmp).Encode(entries)
+	if closeErr := tmp.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(tmp.Name(), path)
+	}
 }

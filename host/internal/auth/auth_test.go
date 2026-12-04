@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,42 @@ func TestCleanStaleTempFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(unrelatedFile); err != nil {
 		t.Errorf("unrelated file was unexpectedly removed")
+	}
+}
+
+func TestPropCookieCleanupReportsOutcome(t *testing.T) {
+	var out bytes.Buffer
+	m := &TempCookieManager{baseDir: t.TempDir(), logger: logging.NewLogger(&out, logging.LevelDebug)}
+	path, cleanup, err := m.WriteTempCookieFile("fixture", "fixture-content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model a removal failure portably, including when tests run as root.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(path, "marker")
+	if err := os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if !strings.Contains(out.String(), "[WARN]") || strings.Contains(out.String(), "Cleaned up") {
+		t.Fatalf("failed removal: %q", out.String())
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	cleanup()
+	if !strings.Contains(out.String(), "Cleaned up") {
+		t.Fatalf("successful retry: %q", out.String())
+	}
+	out.Reset()
+	cleanup()
+	if out.Len() != 0 {
+		t.Fatalf("repeated cleanup: %q", out.String())
 	}
 }

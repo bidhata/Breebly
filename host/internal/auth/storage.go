@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func NewTempCookieManager(logger *logging.Logger) *TempCookieManager {
 }
 
 // WriteTempCookieFile writes the Netscape cookie content to a secure temporary file.
-// It returns the file path and a cleanup function that guarantees deletion.
+// It returns the file path and a cleanup function that attempts to delete it.
 func (m *TempCookieManager) WriteTempCookieFile(jobID, cookieContent string) (string, func(), error) {
 	if strings.TrimSpace(cookieContent) == "" {
 		return "", func() {}, nil
@@ -63,7 +64,13 @@ func (m *TempCookieManager) WriteTempCookieFile(jobID, cookieContent string) (st
 	}
 
 	cleanup := func() {
-		_ = os.Remove(filePath)
+		err := os.Remove(filePath)
+		if err != nil {
+			if m.logger != nil && !errors.Is(err, os.ErrNotExist) {
+				m.logger.Warn("auth", "Could not remove temporary cookie file: %v", err)
+			}
+			return
+		}
 		if m.logger != nil {
 			m.logger.Debug("auth", "Cleaned up temporary cookie file for job %s: %s", jobID, filePath)
 		}
