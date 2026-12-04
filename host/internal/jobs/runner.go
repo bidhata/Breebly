@@ -3,8 +3,10 @@ package jobs
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +36,29 @@ func findJSRuntime() string {
 			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
 				return c
 			}
+		}
+	}
+	return ""
+}
+
+// CloudflareStreamIE rebuilds manifest URLs from the video ID, losing the player host and query.
+// Only select the generic manifest reader for direct HLS/DASH URLs, never for player pages.
+func cloudflareManifestName(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	path := strings.ToLower(u.Path)
+	if !strings.HasSuffix(path, ".m3u8") && !strings.HasSuffix(path, ".mpd") {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	for _, domain := range []string{"cloudflarestream.com", "videodelivery.net", "bytehighway.net"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			// Generic often titles every manifest "video". Keep unrelated downloads distinct
+			// without putting a signed URL or its query parameters in the filename.
+			digest := sha256.Sum256([]byte(host + u.EscapedPath()))
+			return fmt.Sprintf("%%(title)s [%x]", digest[:8])
 		}
 	}
 	return ""
@@ -93,6 +118,12 @@ func BuildArgs(spec *protocol.CanonicalJobSpec, ffmpegBinDir, cookieFilePath str
 		return nil, fmt.Errorf("invalid output directory: %w", err)
 	}
 
+	fileStem := "%(title)s"
+	if name := cloudflareManifestName(spec.URL); name != "" {
+		args = append(args, "--use-extractors", "generic")
+		fileStem = name
+	}
+
 	// Playlist handling
 	if spec.Playlist {
 		args = append(args, "--yes-playlist")
@@ -100,15 +131,15 @@ func BuildArgs(spec *protocol.CanonicalJobSpec, ffmpegBinDir, cookieFilePath str
 			args = append(args, "--playlist-items", spec.PlaylistItems)
 		}
 		if spec.Subfolder {
-			template := filepath.Join(absOutputDir, "%(playlist_title)s", "%(playlist_index)02d - %(title)s.%(ext)s")
+			template := filepath.Join(absOutputDir, "%(playlist_title)s", "%(playlist_index)02d - "+fileStem+".%(ext)s")
 			args = append(args, "-o", template)
 		} else {
-			template := filepath.Join(absOutputDir, "%(title)s.%(ext)s")
+			template := filepath.Join(absOutputDir, fileStem+".%(ext)s")
 			args = append(args, "-o", template)
 		}
 	} else {
 		args = append(args, "--no-playlist")
-		template := filepath.Join(absOutputDir, "%(title)s.%(ext)s")
+		template := filepath.Join(absOutputDir, fileStem+".%(ext)s")
 		args = append(args, "-o", template)
 	}
 

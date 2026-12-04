@@ -59,5 +59,9 @@ func ClassifyFailure(stderr string) (code, message string) {
 				"This video needs you to be signed in. Sign in on the site in your browser, then turn on \"Use my browser sign-in for this site\" under More options and try again."
 		}
 	}
+	if strings.Contains(low, "error: unsupported url:") || (strings.Contains(low, "[cloudflarestream]") && strings.Contains(low, "no video formats found")) {
+		return protocol.ErrCodeMediaSourceNeeded,
+			"Play the video, reopen Breebly, and choose the HLS or DASH stream under Other media found on this page. If none appears, try the site’s own download option."
+	}
 	return protocol.ErrCodeYtdlpError, stderr
 }

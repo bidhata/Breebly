@@ -142,7 +142,7 @@ var regOtherTexts = []string{
 	"ERROR: HTTP Error 404: Not Found",
 	"ERROR: HTTP Error 429: Too Many Requests",
 	"ERROR: [youtube] abc: Requested format is not available",
-	"ERROR: Unsupported URL: https://example.com/",
+	"ERROR: [generic] Unsupported video codec",
 	"ERROR: [generic] Unable to extract video title",
 }
 

@@ -157,6 +157,8 @@ func TestPropClassifyAuthExhaustive(t *testing.T) {
 func FuzzPropClassifyFailure(f *testing.F) {
 	f.Add("")
 	f.Add("ERROR: DRM protected sign in to")
+	f.Add("ERROR: Unsupported URL: https://example.com/")
+	f.Add("ERROR: [CloudflareStream] demo: No video formats found!")
 	f.Fuzz(func(t *testing.T, s string) {
 		code, msg := ClassifyFailure(s) // total
 		low := strings.ToLower(s)
@@ -168,8 +170,16 @@ func FuzzPropClassifyFailure(f *testing.F) {
 			hasAuth = hasAuth || strings.Contains(low, m)
 		}
 		want := protocol.ErrCodeYtdlpError
+		if strings.Contains(low, "error: unsupported url:") || (strings.Contains(low, "[cloudflarestream]") && strings.Contains(low, "no video formats found")) {
+			want = protocol.ErrCodeMediaSourceNeeded
+		}
 		if hasAuth {
 			want = protocol.ErrCodeAuthRequired
+		}
+		for _, m := range ffmpegMarkers {
+			if strings.Contains(low, m) {
+				want = protocol.ErrCodeEngineMissing
+			}
 		}
 		if hasDRM {
 			want = protocol.ErrCodeDRMProtected

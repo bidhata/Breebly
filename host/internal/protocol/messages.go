@@ -20,6 +20,7 @@ const (
 const (
 	ErrCodeInvalidRequest     = "INVALID_REQUEST"
 	ErrCodeInvalidFlags       = "INVALID_FLAGS"
+	ErrCodeMediaSourceNeeded  = "MEDIA_SOURCE_NEEDED"
 	ErrCodeAuthRequired       = "AUTH_REQUIRED"
 	ErrCodeDRMProtected       = "DRM_OR_PROTECTED_MEDIA"
 	ErrCodeEngineMissing      = "ENGINE_MISSING"

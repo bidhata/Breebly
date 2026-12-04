@@ -12,6 +12,10 @@ func TestClassifyFailure(t *testing.T) {
 	cases := []struct {
 		name, stderr, want string
 	}{
+		{"unsupported page", "ERROR: Unsupported URL: https://example.com/lesson/1", protocol.ErrCodeMediaSourceNeeded},
+		{"cloudflare empty formats", "ERROR: [CloudflareStream] demo: No video formats found!; please report this issue", protocol.ErrCodeMediaSourceNeeded},
+		{"unrelated extractor", "ERROR: [other] demo: No video formats found!", protocol.ErrCodeYtdlpError},
+		{"cloudflare login required", "HTTP Error 401: Unauthorized\nERROR: [CloudflareStream] demo: No video formats found!", protocol.ErrCodeAuthRequired},
 		{"plain 401", "ERROR: [generic] clip: Unable to download webpage: HTTP Error 401: Unauthorized", protocol.ErrCodeAuthRequired},
 		{"youtube bot check", "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies", protocol.ErrCodeAuthRequired},
 		{"private video", "ERROR: [vimeo] 1: This video is private", protocol.ErrCodeAuthRequired},
