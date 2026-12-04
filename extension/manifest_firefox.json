@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Breebly - Video & Audio Downloader",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Save supported video and audio from webpages, then manage downloads with the Breebly desktop companion.",
   "homepage_url": "https://github.com/bidhata/Breebly",
   "browser_specific_settings": {
@@ -30,11 +30,13 @@
     "default_popup": "popup/popup.html",
     "default_title": "Breebly",
     "default_icon": {
-      "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
-      "48": "icons/icon48.png",
-      "64": "icons/icon64.png",
-      "128": "icons/icon128.png"
+      "16": "icons/toolbar16.png",
+      "20": "icons/toolbar20.png",
+      "24": "icons/toolbar24.png",
+      "32": "icons/toolbar32.png",
+      "48": "icons/toolbar48.png",
+      "64": "icons/toolbar64.png",
+      "128": "icons/toolbar128.png"
     }
   },
   "icons": {

@@ -13,7 +13,7 @@ import (
 
 const (
 	CurrentProtocolVersion = 1
-	HostVersion            = "1.0.2"
+	HostVersion            = "1.0.3"
 )
 
 // Standard Error Codes (per Section 13 of Spec)

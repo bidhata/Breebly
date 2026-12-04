@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Breebly play pocket</title>
+  <path fill="#ff655e" stroke="#24213f" stroke-width="2" d="M8 1.5h16a6.5 6.5 0 0 1 6.5 6.5v10c0 6-4.5 10.2-12.8 12.1a7 7 0 0 1-3.4 0C6 28.2 1.5 24 1.5 18V8A6.5 6.5 0 0 1 8 1.5Z"/>
+  <path fill="#fff4d9" stroke="#24213f" stroke-width="2.25" stroke-linejoin="round" d="M11 7.5 23 15 11 22.5Z"/>
+</svg>

@@ -19,6 +19,28 @@ permissions:
   contents: write
 
 jobs:
+  windows-setup:
+    name: Build and test Windows installer
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install, upgrade, diagnose and uninstall as a user
+        shell: pwsh
+        run: ./scripts/build-windows-setup.ps1 -Version $env:RELEASE_TAG -SmokeTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Breebly-Setup-Windows-x64.exe
+          if-no-files-found: error
+
   macos-tools:
     name: Verify first-run media tools on macOS
     runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-15-intel' || 'macos-latest' }}
@@ -40,7 +62,7 @@ jobs:
           BREEBLY_NETWORK_TESTS: '1'
 
   release:
-    needs: macos-tools
+    needs: [macos-tools, windows-setup]
     name: Build and Release
     runs-on: ubuntu-latest
     steps:
@@ -76,6 +98,11 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-linux-amd64 breebly/host/cmd/breebly-companion
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/breebly-companion-linux-arm64 breebly/host/cmd/breebly-companion
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+
       - name: Package Extensions
         run: |
           sudo apt-get install -y zip
@@ -97,6 +124,7 @@ jobs:
             dist/extension-chrome.zip
             dist/extension-chrome-store.zip
             dist/extension-firefox.zip
+            dist/Breebly-Setup-Windows-x64.exe
             dist/Breebly-*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

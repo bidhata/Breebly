@@ -29,11 +29,23 @@ Unlike a paste-a-link converter, Breebly can see media requests made by the tab 
 
 ## Set it up
 
-**Download one [Breebly setup kit](https://github.com/bidhata/Breebly/releases/latest).** Each kit includes the desktop companion, Chrome and Firefox extension folders, and a short setup guide. No Go or developer tools to install.
+### Windows + Chrome
+
+**[Download Breebly for Windows (x64)](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-Setup-Windows-x64.exe)** and run it. One installer puts the companion and extension in a permanent folder for your Windows account. No ZIP, terminal, or administrator password. If you’re updating, finish any running downloads first.
+
+1. On the last setup screen, copy the Chrome folder path and click **Finish** to open Chrome’s extensions page.
+2. Turn on **Developer mode**, click **Load unpacked**, and paste the path. Use **Load unpacked** once when moving from an old extracted ZIP; for later updates from this installer, just click **Reload** on Breebly.
+3. Open Chrome’s **Extensions** (puzzle piece) menu and **pin Breebly**. Look for the coral pocket with the cream play triangle. Play a video, open Breebly and press **Download**.
+
+The installer is not currently code-signed or distributed through the Chrome Web Store. Chrome’s manual approval is still required. To remove the desktop installation, use **Settings → Apps → Installed apps → Breebly**.
+
+### Other browsers, macOS, Linux, or portable Windows kit
+
+Download one kit with both extension folders, the companion, and **START HERE.txt**:
 
 | Your computer | Setup kit |
 | --- | --- |
-| Windows (64-bit Intel/AMD) | [Windows](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-windows-amd64.zip) |
+| Windows (64-bit Intel/AMD) | [Portable ZIP](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-windows-amd64.zip) |
 | Mac | [Apple silicon](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-arm64.zip) · [Intel](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-amd64.zip) |
 | Linux | [Intel/AMD 64-bit](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-amd64.zip) · [ARM64](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-arm64.zip) |
 

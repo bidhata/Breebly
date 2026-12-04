@@ -35,3 +35,18 @@ jobs:
       - run: node scripts/test_extension_cookies.js
       - run: node --test scripts/prop/*.test.js
       - run: make package-extension
+
+  windows-setup:
+    name: Windows installer smoke test
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build, install, upgrade and uninstall
+        shell: pwsh
+        run: |
+          $version = (Get-Content extension/manifest_chrome.json -Raw | ConvertFrom-Json).version
+          ./scripts/build-windows-setup.ps1 -Version $version -SmokeTest

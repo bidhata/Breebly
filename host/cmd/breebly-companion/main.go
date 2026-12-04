@@ -20,7 +20,7 @@ import (
 	"breebly/host/internal/storage"
 )
 
-var version = "1.0.2"
+var version = "1.0.3"
 
 func main() {
 	// 1. Detect if invoked by browser via Native Messaging arguments:

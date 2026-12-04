@@ -1,4 +1,4 @@
-VERSION ?= 1.0.2
+VERSION ?= 1.0.3
 BUILD_DIR ?= bin
 DIST_DIR ?= dist
 
@@ -59,7 +59,7 @@ package-setup: build-all package-extension
 	sh scripts/package-setup.sh "$(DIST_DIR)"
 
 checksums:
-	cd $(DIST_DIR) && sha256sum breebly-companion-* test-suite-windows.exe *.zip > SHA256SUMS.txt
+	cd $(DIST_DIR) && sha256sum breebly-companion-* test-suite-windows.exe $(notdir $(wildcard $(DIST_DIR)/Breebly-Setup-Windows-x64.exe)) *.zip > SHA256SUMS.txt
 
 clean:
 	rm -rf $(BUILD_DIR) $(DIST_DIR)
