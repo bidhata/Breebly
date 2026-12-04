@@ -4,7 +4,7 @@
 
 Save a workshop as a video for your next flight, or take just the audio on a walk. **Breebly puts [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/) behind a button in Chrome and Firefox.** Pick a page or an embedded stream, choose MP4 or MP3, and the desktop companion writes the file to your folder. No Breebly account, upload, or cloud conversion service.
 
-**[🚀 Set it up](#set-it-up)** · **[📸 See the popup](#see-the-popup)** · **[🧪 Run the tests](#run-the-tests)** · **[MIT license](LICENSE)**
+**[🚀 Set it up](#set-it-up)** · **[Save your first video](#save-your-first-video)** · **[📸 See the popup](#see-the-popup)** · **[🧪 Run the tests](#run-the-tests)** · **[MIT license](LICENSE)**
 
 ## Why Breebly?
 
@@ -31,11 +31,14 @@ Unlike a paste-a-link converter, Breebly can see media requests made by the tab 
 
 ### Windows + Chrome
 
-**[Download Breebly for Windows (x64)](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-Setup-Windows-x64.exe)** and run it. One installer puts the companion and extension in a permanent folder for your Windows account. No ZIP, terminal, or administrator password. If you’re updating, finish any running downloads first.
+You need two pieces: the **companion** saves the file on your computer, and the **extension** adds the button to Chrome. You only need to set them up once. No WSL, terminal, or administrator password is needed.
 
-1. On the last setup screen, copy the Chrome folder path and click **Finish** to open Chrome’s extensions page.
-2. Turn on **Developer mode**, click **Load unpacked**, and paste the path. Use **Load unpacked** once when moving from an old extracted ZIP; for later updates from this installer, just click **Reload** on Breebly.
-3. Open Chrome’s **Extensions** (puzzle piece) menu and **pin Breebly**. Look for the coral pocket with the cream play triangle. Play a video, open Breebly and press **Download**.
+1. **Install the companion.** [Download the Windows installer (64-bit Intel/AMD)](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-Setup-Windows-x64.exe). Open `Breebly-Setup-Windows-x64.exe` from your Downloads folder and follow the setup screens. If you're updating Breebly, let any active downloads finish first.
+2. **Copy the extension folder path.** On the last setup screen, copy the folder path *before* clicking **Finish**. If Chrome’s extensions page doesn’t open, type `chrome://extensions` in Chrome’s address bar and press Enter.
+3. **Add the extension.** Turn on **Developer mode** at the top right. Click **Load unpacked**, paste the copied path into the folder picker, and click **Select Folder**. You should now see a **Breebly** card on the extensions page.
+4. **Put the button on your toolbar.** Click Chrome’s puzzle-piece **Extensions** button, find **Breebly**, and click the pin beside it. Look for the coral icon with a cream play triangle next to the address bar. You’re ready to [save your first video](#save-your-first-video).
+
+**Already using the installer?** After installing an update, click **Reload** on the Breebly card at `chrome://extensions`. If you previously loaded Breebly from an extracted ZIP, use **Load unpacked** with the new installer folder once.
 
 The installer is not currently code-signed or distributed through the Chrome Web Store. Chrome’s manual approval is still required. To remove the desktop installation, use **Settings → Apps → Installed apps → Breebly**.
 
@@ -49,9 +52,25 @@ Download one kit with both extension folders, the companion, and **START HERE.tx
 | Mac | [Apple silicon](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-arm64.zip) · [Intel](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-macos-amd64.zip) |
 | Linux | [Intel/AMD 64-bit](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-amd64.zip) · [ARM64](https://github.com/bidhata/Breebly/releases/latest/download/Breebly-linux-arm64.zip) |
 
-1. **Extract the whole ZIP** to a folder you can keep. Close your browsers and open **Set up Breebly** inside it. On Linux, use **Run in Terminal** for the `.sh` launcher. Setup registers the companion for your user account. On first use it downloads missing yt-dlp and FFmpeg tools and verifies their SHA-256 checksums. Internet access is required; Linux FFmpeg extraction uses `tar` and `xz`.
-2. **Enable the extension once in Chrome:** open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the kit’s **Chrome** folder. To update an existing unpacked copy, replace its files with the new Chrome folder’s contents and click **Reload**. **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select `Firefox/manifest.json`. This is a temporary install; Firefox requires reloading it after a browser restart.
-3. **Play the video, open Breebly, click Download.** Leave **Video source** on **Automatic**. Breebly checks the player and the media requested in that tab. If no source is visible, Breebly tries the page itself. If it finds several possible videos, it opens **Change video source** so you can choose. For a failed source lookup, open **History → Retry** on the original tab to scan the player again. To save a whole playlist, use **More options**.
+1. **Unzip the kit.** Extract the whole ZIP into a folder you can keep. Don’t run setup from inside the ZIP or move the folder after setup. On a Mac, **Apple menu → About This Mac** shows whether you have an Apple chip or an Intel processor.
+2. **Set up the companion.** Finish any downloads, close your browsers, and open **Set up Breebly** in the extracted folder (`.exe` on Windows, `.command` on Mac, `.sh` on Linux). On Linux, choose **Run in Terminal** if asked. Then reopen your browser.
+3. **Add the extension to your browser:**
+   - **Chrome:** Type `chrome://extensions` in the address bar. Turn on **Developer mode**, click **Load unpacked**, and select the extracted **Chrome** folder. Pin Breebly from the puzzle-piece menu. To update, replace that folder’s contents with the new kit’s Chrome files and click **Reload** on the Breebly card.
+   - **Firefox:** Type `about:debugging#/runtime/this-firefox` in the address bar. Click **Load Temporary Add-on…**, open the extracted **Firefox** folder, and select `manifest.json`. Firefox removes temporary add-ons when it closes; repeat this step after restarting Firefox.
+
+## Save your first video
+
+1. **Play the video** you want to save in Chrome or Firefox. For a page with an embedded player, press Play in that player so Breebly can find its video.
+2. **Open Breebly** from the browser toolbar or Extensions menu while you’re still on that page. In the **Save** tab, leave **Video source** on **Automatic (recommended)**.
+3. **Choose what to save.** Select **Video** for an MP4 with picture and sound, or **Audio only** for an MP3. Your file goes to your computer’s **Downloads** folder by default. To pick another folder, open **More options** and click **Choose…**.
+4. **Click Download.** If Breebly finds several videos, choose the one you played in the **Change video source** menu that appears. The first download can take longer: the companion uses the internet to install any missing download tools (yt-dlp and FFmpeg) and checks their SHA-256 checksums. Linux also needs `tar` and `xz` for this setup.
+5. **Find your file.** Open Breebly’s **Downloads** tab to see progress or click **Cancel**. When the download finishes, open **History** and click **Show in folder** beside the finished item.
+
+**If it doesn’t work the first time:**
+
+- **Breebly can’t find the video:** Return to the original tab, play the video for a few seconds, then open **History → Retry** so Breebly can scan that player again.
+- **The site asks you to sign in:** Sign in on the site first. In Breebly’s **History**, click **Retry with my sign-in** if you want to share that sign-in for this download. Ordinary **Retry** leaves sharing off if it was off before.
+- **The browser closed mid-download:** Reopen Breebly and check **History**. Use **Retry** for an interrupted item. Waiting items can continue from the queue; you don’t need to add them again.
 
 <details>
 <summary>Build from source instead</summary>
