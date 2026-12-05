@@ -73,6 +73,10 @@ The extension talks to the Go companion through the browser’s **Native Messagi
 
 Browser sign-in sharing is **off by default**. When enabled, Breebly asks the browser for cookies applicable to the selected URL; HTTPS YouTube pages also use the Google Accounts URL for sign-in. The queue saves your preference, **never the cookie file**. If you provided a file manually and restart before the job runs, Breebly asks you to select it again. [Privacy details](PRIVACY.md) · [Security policy](SECURITY.md)
 
+## Project sponsor
+
+Breebly is free. If your company would like to support its development, [sponsor the project](SPONSORSHIP.md).
+
 ## Run the tests
 
 ```sh
